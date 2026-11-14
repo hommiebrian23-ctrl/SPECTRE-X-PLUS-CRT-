@@ -1,0 +1,8 @@
+{
+  "name": "SPECTRE AI TRADING",
+  "description": "Professional AI automated trading mobile and web command terminal for MetaTrader 5. Remote desktop EA bridge, CRT Smart Trader, Spectre Straddle, and EMA Trend Scalper with live risk controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
