@@ -21,7 +21,27 @@ export const SymbolSelectorModal: React.FC = () => {
 
   const categories = ['All', 'Metals', 'Crypto', 'Indices', 'Forex', 'Synthetics'];
 
-  const filtered = symbols.filter(s => {
+  const mergedSymbols = [
+    ...symbols,
+    ...selectedRobot.assignedSymbols
+      .filter(sym => !symbols.some(s => s.symbol === sym))
+      .map(sym => ({
+        symbol: sym,
+        displayName: 'Custom Broker Instrument',
+        category: 'Forex' as const,
+        digits: 5,
+        pointSize: 0.00001,
+        minLot: 0.01,
+        maxLot: 100,
+        lotStep: 0.01,
+        bid: null,
+        ask: null,
+        spread: null,
+        enabled: true,
+      }))
+  ];
+
+  const filtered = mergedSymbols.filter(s => {
     const matchCat = activeCategory === 'All' || s.category === activeCategory;
     const matchSearch = s.symbol.toLowerCase().includes(search.toLowerCase()) || 
                         s.displayName.toLowerCase().includes(search.toLowerCase());
@@ -150,8 +170,12 @@ export const SymbolSelectorModal: React.FC = () => {
                 </div>
 
                 <div className="text-right font-mono text-xs">
-                  <span className="text-zinc-200 block">{s.bid}</span>
-                  <span className="text-[10px] text-zinc-500">Spread: {s.spread}</span>
+                  <span className={`block ${s.bid !== null ? 'text-zinc-200' : 'text-zinc-500 text-[10px]'}`}>
+                    {s.bid !== null ? s.bid : 'Awaiting MT5'}
+                  </span>
+                  <span className="text-[10px] text-zinc-500">
+                    {s.spread !== null ? `Spread: ${s.spread}` : 'Not synced'}
+                  </span>
                 </div>
               </div>
             );

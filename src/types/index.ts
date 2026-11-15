@@ -50,6 +50,9 @@ export interface MT5Account {
   lastHeartbeat: string;
   pingMs: number;
   terminalOnline: boolean;
+  brokerVerified?: boolean;
+  verificationStatus?: 'unverified' | 'verified' | 'mismatch';
+  verificationError?: string;
   ipAddress?: string;
 }
 
@@ -149,6 +152,8 @@ export interface RiskManagementSettings {
 
 export interface Position {
   ticket: number;
+  accountId?: string;
+  accountType?: AccountType;
   symbol: string;
   type: 'BUY' | 'SELL';
   lots: number;
@@ -167,6 +172,7 @@ export interface Position {
 
 export interface PendingOrder {
   ticket: number;
+  accountId?: string;
   symbol: string;
   type: 'BUY_STOP' | 'SELL_STOP' | 'BUY_LIMIT' | 'SELL_LIMIT';
   lots: number;
@@ -180,6 +186,8 @@ export interface PendingOrder {
 
 export interface TradeRecord {
   ticket: number;
+  accountId?: string;
+  accountType?: AccountType;
   symbol: string;
   type: 'BUY' | 'SELL';
   lots: number;
@@ -213,16 +221,18 @@ export interface MarketSymbol {
   minLot: number;
   maxLot: number;
   lotStep: number;
-  bid: number;
-  ask: number;
-  spread: number;
+  bid: number | null;
+  ask: number | null;
+  spread: number | null;
   enabled: boolean;
+  fromBroker?: boolean;
 }
 
 export interface BridgeCommand {
   id: string;
   accountId: string;
-  command: 'OPEN_TRADE' | 'CLOSE_TRADE' | 'MODIFY_POSITION' | 'CLOSE_ALL' | 'CANCEL_PENDING' | 'EMERGENCY_HALT';
+  login?: string;
+  command: 'OPEN_TRADE' | 'CLOSE_TRADE' | 'MODIFY_POSITION' | 'CLOSE_ALL' | 'CANCEL_PENDING' | 'EMERGENCY_HALT' | 'SYNC_STRATEGIES';
   params: any;
   status: 'PENDING' | 'SENT' | 'EXECUTED' | 'FAILED';
   createdAt: string;

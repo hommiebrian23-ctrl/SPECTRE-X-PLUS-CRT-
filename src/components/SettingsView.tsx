@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useTrading, THEME_CONFIGS } from '../context/TradingContext.tsx';
 import { AccentTheme } from '../types/index.ts';
 import { 
@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const {
     user,
     updateUser,
@@ -264,17 +265,33 @@ export const SettingsView: React.FC = () => {
             >
               Manage Subscription
             </button>
-            <button
-              onClick={() => {
-                if (confirm('Log out from SPECTRE AI session?')) {
-                  showToast('Logged out');
-                }
-              }}
-              className="flex items-center gap-1.5 text-xs text-red-400 hover:text-red-300 font-semibold"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
+            {confirmSignOut ? (
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setConfirmSignOut(false);
+                    showToast('Logged out of SPECTRE AI session');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold"
+                >
+                  Confirm Sign Out
+                </button>
+                <button
+                  onClick={() => setConfirmSignOut(false)}
+                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirmSignOut(true)}
+                className="flex items-center gap-1.5 text-xs text-red-400 hover:text-red-300 font-semibold"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -17,7 +17,7 @@ import type { TradeRecord } from '../types/index.ts';
 type TimeframeFilter = 'today' | 'yesterday' | '7d' | '30d' | 'month' | 'all';
 
 export const ReportsView: React.FC = () => {
-  const { tradeHistory, robots, showToast } = useTrading();
+  const { tradeHistory, robots, activeAccount, showToast } = useTrading();
   const [filter, setFilter] = useState<TimeframeFilter>('all');
   const [robotFilter, setRobotFilter] = useState<string>('all');
 
@@ -47,7 +47,7 @@ export const ReportsView: React.FC = () => {
     return true;
   });
 
-  // Calculate statistics
+  // Calculate statistics strictly from actual MT5 history
   const totalTrades = filteredHistory.length;
   const winTrades = filteredHistory.filter(t => t.profit > 0);
   const lossTrades = filteredHistory.filter(t => t.profit <= 0);
@@ -59,10 +59,12 @@ export const ReportsView: React.FC = () => {
   const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 9.99 : 0;
   const avgWin = winTrades.length > 0 ? Number((grossProfit / winTrades.length).toFixed(2)) : 0;
   const avgLoss = lossTrades.length > 0 ? Number((grossLoss / lossTrades.length).toFixed(2)) : 0;
+  const avgRR = avgLoss > 0 ? `1:${(avgWin / avgLoss).toFixed(2)}` : '—';
 
-  // Equity curve data points
-  let runningEquity = 10000;
-  const equityPoints: { x: number; y: number; equity: number }[] = [{ x: 0, y: 10000, equity: 10000 }];
+  // Equity curve data points from real cumulative PnL or real starting balance
+  const baseBalance = activeAccount && activeAccount.balance > 0 ? activeAccount.balance - netProfit : 0;
+  let runningEquity = baseBalance;
+  const equityPoints: { x: number; y: number; equity: number }[] = [{ x: 0, y: baseBalance, equity: baseBalance }];
   
   [...filteredHistory].reverse().forEach((t, idx) => {
     runningEquity += t.profit;
@@ -73,11 +75,10 @@ export const ReportsView: React.FC = () => {
     });
   });
 
-  const minEquity = Math.min(...equityPoints.map(p => p.equity), 9800);
-  const maxEquity = Math.max(...equityPoints.map(p => p.equity), 14000);
-  const rangeEquity = maxEquity - minEquity || 1000;
+  const minEquity = Math.min(...equityPoints.map(p => p.equity));
+  const maxEquity = Math.max(...equityPoints.map(p => p.equity));
+  const rangeEquity = maxEquity - minEquity || 100;
 
-  // Chart normalization
   const svgWidth = 600;
   const svgHeight = 160;
   const svgPoints = equityPoints.map(p => {
@@ -86,9 +87,23 @@ export const ReportsView: React.FC = () => {
     return `${xNorm},${yNorm}`;
   }).join(' ');
 
-  const downloadCSV = () => {
-    window.location.href = '/api/mt5/reports/export-csv';
-    showToast('Exporting CSV trade records...');
+  const downloadCSV = async () => {
+    try {
+      const res = await fetch('/api/mt5/reports/export-csv');
+      if (!res.ok) throw new Error('Export failed');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'spectre_trade_history.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Exported spectre_trade_history.csv');
+    } catch {
+      showToast('Failed to export CSV trade records');
+    }
   };
 
   const handlePrint = () => {
@@ -97,7 +112,6 @@ export const ReportsView: React.FC = () => {
 
   return (
     <div className="pb-28 pt-2 max-w-5xl mx-auto px-4">
-      {/* Header & Export controls */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-black uppercase tracking-tight text-white flex items-center gap-2">
@@ -185,7 +199,7 @@ export const ReportsView: React.FC = () => {
           <div className="mt-1.5">
             <span className="text-2xl font-black font-mono text-[var(--accent-color)] tabular-nums">{profitFactor}</span>
           </div>
-          <span className="text-[10px] text-zinc-500 font-mono">Max DD: 4.1%</span>
+          <span className="text-[10px] text-zinc-500 font-mono">Trades: {totalTrades}</span>
         </div>
 
         <div className="cyber-panel rounded-2xl p-4">
@@ -195,7 +209,7 @@ export const ReportsView: React.FC = () => {
               +${avgWin} / -${avgLoss}
             </span>
           </div>
-          <span className="text-[10px] text-zinc-500 font-mono">Risk/Reward 1:2.4</span>
+          <span className="text-[10px] text-zinc-500 font-mono">Risk/Reward {avgRR}</span>
         </div>
       </div>
 
@@ -207,11 +221,16 @@ export const ReportsView: React.FC = () => {
             <p className="text-[11px] text-zinc-400">Account equity trajectory over MT5 executions</p>
           </div>
           <span className="text-xs font-mono font-bold text-emerald-400">
-            Current: ${runningEquity.toLocaleString()} USD
+            {totalTrades > 0 ? `Net: ${netProfit >= 0 ? '+' : ''}$${netProfit.toLocaleString()}` : 'No trades yet'}
           </span>
         </div>
 
         <div className="w-full overflow-hidden bg-black/40 rounded-2xl p-2 border border-white/5">
+          {equityPoints.length <= 1 ? (
+            <div className="h-44 flex items-center justify-center text-xs text-zinc-500">
+              Equity curve will plot automatically once closed MT5 trades are synced from your terminal.
+            </div>
+          ) : (
           <svg viewBox={`0 0 ${svgWidth} ${svgHeight}`} className="w-full h-44">
             <defs>
               <linearGradient id="equityGrad" x1="0" y1="0" x2="0" y2="1">
@@ -219,31 +238,25 @@ export const ReportsView: React.FC = () => {
                 <stop offset="100%" stopColor="var(--accent-color)" stopOpacity="0.0" />
               </linearGradient>
             </defs>
-            {/* Grid lines */}
             <line x1="20" y1="30" x2={svgWidth - 20} y2="30" stroke="rgba(255,255,255,0.05)" strokeDasharray="4" />
             <line x1="20" y1="80" x2={svgWidth - 20} y2="80" stroke="rgba(255,255,255,0.05)" strokeDasharray="4" />
             <line x1="20" y1="130" x2={svgWidth - 20} y2="130" stroke="rgba(255,255,255,0.05)" strokeDasharray="4" />
 
-            {/* Area Fill */}
-            {equityPoints.length > 1 && (
-              <polygon
-                points={`20,${svgHeight - 20} ${svgPoints} ${svgWidth - 20},${svgHeight - 20}`}
-                fill="url(#equityGrad)"
-              />
-            )}
+            <polygon
+              points={`20,${svgHeight - 20} ${svgPoints} ${svgWidth - 20},${svgHeight - 20}`}
+              fill="url(#equityGrad)"
+            />
 
-            {/* Line Stroke */}
-            {equityPoints.length > 1 && (
-              <polyline
-                fill="none"
-                stroke="var(--accent-color)"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={svgPoints}
-              />
-            )}
+            <polyline
+              fill="none"
+              stroke="var(--accent-color)"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={svgPoints}
+            />
           </svg>
+          )}
         </div>
       </div>
 

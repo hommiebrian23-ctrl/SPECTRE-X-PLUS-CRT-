@@ -22,76 +22,70 @@ export const THEME_CONFIGS: Record<AccentTheme, { hex: string; rgb: string; glow
   gold: { hex: '#F59E0B', rgb: '245, 158, 11', glow: 'rgba(245, 158, 11, 0.45)', name: 'IMPERIAL GOLD' }
 };
 
-export const AVAILABLE_SYMBOLS: MarketSymbol[] = [
-  { symbol: 'XAUUSD', displayName: 'Gold / US Dollar', category: 'Metals', digits: 2, pointSize: 0.01, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: 2718.40, ask: 2718.60, spread: 2.0, enabled: true },
-  { symbol: 'BTCUSD', displayName: 'Bitcoin / US Dollar', category: 'Crypto', digits: 2, pointSize: 0.01, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: 87150.00, ask: 87165.00, spread: 15.0, enabled: true },
-  { symbol: 'EURUSD', displayName: 'Euro / US Dollar', category: 'Forex', digits: 5, pointSize: 0.00001, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: 1.08450, ask: 1.08462, spread: 1.2, enabled: true },
-  { symbol: 'GBPUSD', displayName: 'British Pound / USD', category: 'Forex', digits: 5, pointSize: 0.00001, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: 1.29820, ask: 1.29835, spread: 1.5, enabled: true },
-  { symbol: 'USDJPY', displayName: 'US Dollar / Yen', category: 'Forex', digits: 3, pointSize: 0.001, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: 153.420, ask: 153.435, spread: 1.5, enabled: false },
-  { symbol: 'US30', displayName: 'Dow Jones 30 Cash', category: 'Indices', digits: 1, pointSize: 0.1, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: 43850.0, ask: 43853.0, spread: 3.0, enabled: true },
-  { symbol: 'NAS100', displayName: 'Nasdaq 100 Cash', category: 'Indices', digits: 1, pointSize: 0.1, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: 20640.0, ask: 20642.5, spread: 2.5, enabled: true },
-  { symbol: 'GER40', displayName: 'DAX 40 Index', category: 'Indices', digits: 1, pointSize: 0.1, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: 19280.0, ask: 19282.0, spread: 2.0, enabled: false },
-  { symbol: 'Volatility 75 Index', displayName: 'Deriv Vol 75 (Synthetics)', category: 'Synthetics', digits: 2, pointSize: 0.01, minLot: 0.001, maxLot: 20, lotStep: 0.001, bid: 412500.20, ask: 412520.50, spread: 20.3, enabled: true },
+// Symbol catalog templates (no fake live quotes; real bid/ask/spread come strictly from connected MT5 terminal)
+export const DEFAULT_SYMBOL_TEMPLATES: MarketSymbol[] = [
+  { symbol: 'XAUUSD', displayName: 'Gold / US Dollar', category: 'Metals', digits: 2, pointSize: 0.01, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: true },
+  { symbol: 'BTCUSD', displayName: 'Bitcoin / US Dollar', category: 'Crypto', digits: 2, pointSize: 0.01, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: true },
+  { symbol: 'EURUSD', displayName: 'Euro / US Dollar', category: 'Forex', digits: 5, pointSize: 0.00001, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: true },
+  { symbol: 'GBPUSD', displayName: 'British Pound / USD', category: 'Forex', digits: 5, pointSize: 0.00001, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: true },
+  { symbol: 'USDJPY', displayName: 'US Dollar / Yen', category: 'Forex', digits: 3, pointSize: 0.001, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: false },
+  { symbol: 'US30', displayName: 'Dow Jones 30 Cash', category: 'Indices', digits: 1, pointSize: 0.1, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: true },
+  { symbol: 'NAS100', displayName: 'Nasdaq 100 Cash', category: 'Indices', digits: 1, pointSize: 0.1, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: true },
+  { symbol: 'GER40', displayName: 'DAX 40 Index', category: 'Indices', digits: 1, pointSize: 0.1, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: false },
+  { symbol: 'Volatility 75 Index', displayName: 'Deriv Vol 75 (Synthetics)', category: 'Synthetics', digits: 2, pointSize: 0.01, minLot: 0.001, maxLot: 20, lotStep: 0.001, bid: null, ask: null, spread: null, enabled: true },
 ];
 
 export type ActiveNavTab = 'home' | 'robots' | 'metatrader' | 'reports' | 'settings';
 
 interface TradingContextType {
-  // Navigation
   activeTab: ActiveNavTab;
   setActiveTab: (tab: ActiveNavTab) => void;
 
-  // Theme
   themeSettings: ThemeSettings;
   setAccentTheme: (theme: AccentTheme) => void;
   setThemeBrightness: (brightness: number) => void;
 
-  // User
   user: UserProfile | null;
   updateUser: (data: Partial<UserProfile>) => Promise<void>;
   toggleTradingMode: (mode: 'DEMO' | 'LIVE') => Promise<void>;
 
-  // Accounts
   accounts: MT5Account[];
   activeAccount: MT5Account | null;
   setActiveAccount: (account: MT5Account) => void;
-  addAccount: (data: Partial<MT5Account>) => Promise<boolean>;
+  addAccount: (data: Partial<MT5Account> & { password?: string }) => Promise<boolean>;
   deleteAccount: (id: string) => Promise<boolean>;
   testAccountConnection: (id: string) => Promise<{ success: boolean; pingMs: number; message: string }>;
   connectAccount: (id: string) => Promise<void>;
   disconnectAccount: (id: string) => Promise<void>;
 
-  // Robots
   robots: TradingRobot[];
   selectedRobot: TradingRobot;
   setSelectedRobotId: (id: RobotId) => void;
-  toggleRobotStatus: (id: RobotId, newStatus: 'running' | 'paused' | 'stopped') => Promise<void>;
+  toggleRobotStatus: (id: RobotId, newStatus: 'running' | 'paused' | 'stopped') => Promise<boolean>;
+  hasVerifiedAccount: boolean;
+  startError: string | null;
+  clearStartError: () => void;
   updateRobotSettings: (id: RobotId, settings: any) => Promise<void>;
   updateRobotSymbols: (id: RobotId, symbols: string[]) => Promise<void>;
   deleteRobot: (id: RobotId) => void;
 
-  // Live Positions & Trades
   positions: Position[];
   tradeHistory: TradeRecord[];
   closePosition: (ticket: number) => Promise<void>;
   closeAllPositions: () => Promise<void>;
   modifyPosition: (ticket: number, sl?: number, tp?: number) => Promise<void>;
 
-  // Risk
   riskSettings: RiskManagementSettings;
   updateRiskSettings: (settings: Partial<RiskManagementSettings>) => Promise<void>;
   resetDailyRisk: () => Promise<void>;
 
-  // Logs & Notifications
   logs: RobotLogEntry[];
   unreadAlertCount: number;
   clearAlertCount: () => void;
 
-  // Symbols
   symbols: MarketSymbol[];
   toggleSymbolEnabled: (symbolName: string) => void;
 
-  // Modals state
   isSymbolModalOpen: boolean;
   setIsSymbolModalOpen: (open: boolean) => void;
   isRobotSettingsModalOpen: boolean;
@@ -111,7 +105,6 @@ interface TradingContextType {
   positionToModify: Position | null;
   setPositionToModify: (pos: Position | null) => void;
 
-  // Utilities
   refreshAllData: () => Promise<void>;
   downloadEAScript: () => void;
   toastMessage: string | null;
@@ -134,8 +127,9 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [tradeHistory, setTradeHistory] = useState<TradeRecord[]>([]);
   const [logs, setLogs] = useState<RobotLogEntry[]>([]);
   const [unreadAlertCount, setUnreadAlertCount] = useState<number>(0);
-  const [symbols, setSymbols] = useState<MarketSymbol[]>(AVAILABLE_SYMBOLS);
+  const [symbols, setSymbols] = useState<MarketSymbol[]>(DEFAULT_SYMBOL_TEMPLATES);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
 
   const [riskSettings, setRiskSettingsState] = useState<RiskManagementSettings>({
     maxDailyLossAmount: 750,
@@ -149,15 +143,14 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     brokerTimezone: 'GMT+2 (Server Time)',
     dailyResetTime: '00:00 Server Time',
     todayLoss: 0,
-    todayProfit: 470.50,
-    todayTrades: 3,
+    todayProfit: 0,
+    todayTrades: 0,
     consecutiveLosses: 0,
     isDailyLimitBreached: false,
     isDailyProfitReached: false,
     circuitBreakerActive: false,
   });
 
-  // Modal Dialogs
   const [isSymbolModalOpen, setIsSymbolModalOpen] = useState(false);
   const [isRobotSettingsModalOpen, setIsRobotSettingsModalOpen] = useState(false);
   const [editingRobotId, setEditingRobotId] = useState<RobotId | null>(null);
@@ -176,7 +169,6 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     glow: THEME_CONFIGS[accentTheme].glow,
   };
 
-  // Sync CSS variables when theme changes
   useEffect(() => {
     const config = THEME_CONFIGS[accentTheme];
     document.documentElement.style.setProperty('--accent-color', config.hex);
@@ -192,32 +184,78 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     }, 3500);
   };
 
-  // Fetch initial data
-  const refreshAllData = async () => {
+  const safeFetchJson = async (url: string) => {
     try {
-      const [uRes, aRes, rRes, pRes, repRes, lRes, rkRes] = await Promise.all([
-        fetch('/api/auth/me').then(r => r.json()),
-        fetch('/api/mt5/accounts').then(r => r.json()),
-        fetch('/api/mt5/robots').then(r => r.json()),
-        fetch('/api/mt5/positions').then(r => r.json()),
-        fetch('/api/mt5/reports').then(r => r.json()),
-        fetch('/api/mt5/logs').then(r => r.json()),
-        fetch('/api/mt5/risk').then(r => r.json()),
-      ]);
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  };
 
-      if (uRes.success) setUser(uRes.user);
-      if (aRes.success) {
-        setAccounts(aRes.accounts);
-        if (!activeAccount && aRes.accounts.length > 0) {
-          const conn = aRes.accounts.find((a: MT5Account) => a.status === 'connected') || aRes.accounts[0];
-          setActiveAccount(conn);
+  const mergeSymbols = (brokerSyms: MarketSymbol[]) => {
+    if (!Array.isArray(brokerSyms) || brokerSyms.length === 0) return;
+    setSymbols(() => {
+      const byName = new Map<string, MarketSymbol>();
+      for (const s of DEFAULT_SYMBOL_TEMPLATES) {
+        byName.set(s.symbol, s);
+      }
+      for (const bs of brokerSyms) {
+        byName.set(bs.symbol, bs);
+      }
+      return Array.from(byName.values());
+    });
+  };
+
+  const syncAccountSelection = (accs: MT5Account[], currentMode?: 'DEMO' | 'LIVE') => {
+    const mode = currentMode || user?.activeTradingMode;
+    setActiveAccount(prev => {
+      if (prev) {
+        const updated = accs.find(a => a.id === prev.id);
+        if (updated && (!mode || updated.accountType === mode || (updated.terminalOnline && updated.brokerVerified))) {
+          return updated;
         }
       }
-      if (rRes.success) setRobots(rRes.robots);
-      if (pRes.success) setPositions(pRes.positions);
-      if (repRes.success) setTradeHistory(repRes.history);
-      if (lRes.success) setLogs(lRes.logs);
-      if (rkRes.success) setRiskSettingsState(rkRes.riskSettings);
+      const modeMatches = mode ? accs.filter(a => a.accountType === mode) : accs;
+      return (
+        modeMatches.find(a => a.status === 'connected' && a.terminalOnline && a.brokerVerified) ||
+        accs.find(a => a.status === 'connected' && a.terminalOnline && a.brokerVerified) ||
+        modeMatches[0] ||
+        accs[0] ||
+        null
+      );
+    });
+  };
+
+  const refreshAllData = async () => {
+    try {
+      const [uRes, aRes, rRes, pRes, repRes, lRes, rkRes, symRes] = await Promise.all([
+        safeFetchJson('/api/auth/me'),
+        safeFetchJson('/api/mt5/accounts'),
+        safeFetchJson('/api/mt5/robots'),
+        safeFetchJson('/api/mt5/positions'),
+        safeFetchJson('/api/mt5/reports'),
+        safeFetchJson('/api/mt5/logs'),
+        safeFetchJson('/api/mt5/risk'),
+        safeFetchJson('/api/mt5/symbols'),
+      ]);
+
+      const mode = uRes?.success ? uRes.user.activeTradingMode : undefined;
+      if (uRes?.success) setUser(uRes.user);
+      if (aRes?.success) {
+        setAccounts(aRes.accounts);
+        syncAccountSelection(aRes.accounts, mode);
+        if (aRes.accounts.some((a: MT5Account) => a.status === 'connected' && a.terminalOnline && a.brokerVerified)) {
+          setStartError(null);
+        }
+      }
+      if (rRes?.success) setRobots(rRes.robots);
+      if (pRes?.success) setPositions(pRes.positions);
+      if (repRes?.success) setTradeHistory(repRes.history);
+      if (lRes?.success) setLogs(lRes.logs);
+      if (rkRes?.success) setRiskSettingsState(rkRes.riskSettings);
+      if (symRes?.success && symRes.symbols?.length > 0) mergeSymbols(symRes.symbols);
     } catch (err) {
       console.warn('Initial data fetch error:', err);
     }
@@ -225,24 +263,31 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   useEffect(() => {
     refreshAllData();
-    // Poll data every 3 seconds to keep quote tickers and positions synchronized
     const interval = setInterval(async () => {
       try {
-        const [pRes, aRes, lRes] = await Promise.all([
-          fetch('/api/mt5/positions').then(r => r.json()),
-          fetch('/api/mt5/accounts').then(r => r.json()),
-          fetch('/api/mt5/logs').then(r => r.json()),
+        const [pRes, aRes, rRes, lRes, symRes, repRes, rkRes] = await Promise.all([
+          safeFetchJson('/api/mt5/positions'),
+          safeFetchJson('/api/mt5/accounts'),
+          safeFetchJson('/api/mt5/robots'),
+          safeFetchJson('/api/mt5/logs'),
+          safeFetchJson('/api/mt5/symbols'),
+          safeFetchJson('/api/mt5/reports'),
+          safeFetchJson('/api/mt5/risk'),
         ]);
         if (pRes?.success) setPositions(pRes.positions);
         if (aRes?.success) {
           setAccounts(aRes.accounts);
-          setActiveAccount(prev => {
-            if (!prev) return aRes.accounts[0] || null;
-            return aRes.accounts.find((a: MT5Account) => a.id === prev.id) || prev;
-          });
+          syncAccountSelection(aRes.accounts);
+          if (aRes.accounts.some((a: MT5Account) => a.status === 'connected' && a.terminalOnline && a.brokerVerified)) {
+            setStartError(null);
+          }
         }
+        if (rRes?.success) setRobots(rRes.robots);
         if (lRes?.success) setLogs(lRes.logs);
-      } catch (e) {
+        if (symRes?.success && symRes.symbols?.length > 0) mergeSymbols(symRes.symbols);
+        if (repRes?.success) setTradeHistory(repRes.history);
+        if (rkRes?.success) setRiskSettingsState(rkRes.riskSettings);
+      } catch {
         // Silent catch for background heartbeat
       }
     }, 3000);
@@ -282,10 +327,12 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       return;
     }
     await updateUser({ activeTradingMode: mode });
+    syncAccountSelection(accounts, mode);
+    await refreshAllData();
     showToast(`Switched terminal mode to ${mode}`);
   };
 
-  const addAccount = async (data: Partial<MT5Account>): Promise<boolean> => {
+  const addAccount = async (data: Partial<MT5Account> & { password?: string }): Promise<boolean> => {
     try {
       const res = await fetch('/api/mt5/accounts', {
         method: 'POST',
@@ -296,11 +343,12 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (d.success) {
         setAccounts(prev => [...prev, d.account]);
         setActiveAccount(d.account);
-        showToast(`Connected ${data.broker} account ${data.login}`);
+        showToast(`Registered ${data.broker} #${data.login}. Attach EA to stream live data.`);
         return true;
       }
+      showToast(d.error || 'Failed to register account');
       return false;
-    } catch (err) {
+    } catch {
       showToast('Failed to add account');
       return false;
     }
@@ -311,15 +359,16 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       const res = await fetch(`/api/mt5/accounts/${id}`, { method: 'DELETE' });
       const d = await res.json();
       if (d.success) {
-        setAccounts(prev => prev.filter(a => a.id !== id));
+        const remaining = accounts.filter(a => a.id !== id);
+        setAccounts(remaining);
         if (activeAccount?.id === id) {
-          setActiveAccount(accounts.find(a => a.id !== id) || null);
+          setActiveAccount(remaining[0] || null);
         }
         showToast('Account removed');
         return true;
       }
       return false;
-    } catch (err) {
+    } catch {
       return false;
     }
   };
@@ -328,12 +377,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     try {
       const res = await fetch(`/api/mt5/accounts/${id}/test`, { method: 'POST' });
       const d = await res.json();
-      if (d.success) {
-        showToast(`Terminal ping: ${d.pingMs}ms. Connection OK`);
-        refreshAllData();
-      }
+      showToast(d.message || (d.success ? 'Terminal ONLINE' : 'Terminal OFFLINE'));
+      refreshAllData();
       return d;
-    } catch (err) {
+    } catch {
       return { success: false, pingMs: 0, message: 'Server unreachable' };
     }
   };
@@ -343,10 +390,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       const res = await fetch(`/api/mt5/accounts/${id}/connect`, { method: 'POST' });
       const d = await res.json();
       if (d.success) {
-        showToast('MT5 Terminal connected');
+        showToast(d.account.terminalOnline ? 'MT5 Terminal connected' : 'Awaiting MT5 EA heartbeat for this login');
         refreshAllData();
       }
-    } catch (err) {
+    } catch {
       showToast('Error connecting terminal');
     }
   };
@@ -359,12 +406,16 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         showToast('MT5 Terminal disconnected');
         refreshAllData();
       }
-    } catch (err) {
+    } catch {
       showToast('Error disconnecting terminal');
     }
   };
 
-  const toggleRobotStatus = async (id: RobotId, newStatus: 'running' | 'paused' | 'stopped') => {
+  const hasVerifiedAccount = accounts.some(
+    a => a.status === 'connected' && a.terminalOnline === true && a.brokerVerified === true
+  );
+
+  const toggleRobotStatus = async (id: RobotId, newStatus: 'running' | 'paused' | 'stopped'): Promise<boolean> => {
     try {
       const res = await fetch(`/api/mt5/robots/${id}/status`, {
         method: 'PUT',
@@ -372,12 +423,35 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         body: JSON.stringify({ status: newStatus }),
       });
       const d = await res.json();
-      if (d.success) {
+      if (res.ok && d.success) {
+        setStartError(null);
         setRobots(prev => prev.map(r => (r.id === id ? d.robot : r)));
-        showToast(`${d.robot.name} is now ${newStatus.toUpperCase()}`);
+        if (d.activeTradingMode && user && user.activeTradingMode !== d.activeTradingMode) {
+          setUser({ ...user, activeTradingMode: d.activeTradingMode });
+        }
+        showToast(
+          newStatus === 'running' && d.verifiedAccount
+            ? `${d.robot.displayName} is RUNNING on verified ${d.verifiedAccount.accountType} #${d.verifiedAccount.login}`
+            : `${d.robot.displayName} is now ${newStatus === 'running' ? 'RUNNING' : 'STOPPED'}`
+        );
+        return true;
       }
-    } catch (err) {
-      showToast('Failed to update robot state');
+
+      if (d.robot) {
+        setRobots(prev => prev.map(r => (r.id === id ? d.robot : r)));
+      }
+      if (d.code === 'LIVE_AUTH_REQUIRED') {
+        setIsLiveWarningModalOpen(true);
+      }
+      const errMsg = d.error || 'Connect and verify a Demo or Live MT5 broker account before starting.';
+      setStartError(errMsg);
+      showToast(errMsg);
+      return false;
+    } catch {
+      const errMsg = 'Failed to update robot state';
+      setStartError(errMsg);
+      showToast(errMsg);
+      return false;
     }
   };
 
@@ -391,9 +465,9 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       const d = await res.json();
       if (d.success) {
         setRobots(prev => prev.map(r => (r.id === id ? d.robot : r)));
-        showToast('Strategy parameters saved & synced with EA');
+        showToast('Strategy parameters saved & synced with MT5 EA');
       }
-    } catch (err) {
+    } catch {
       showToast('Failed to save settings');
     }
   };
@@ -410,12 +484,13 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         setRobots(prev => prev.map(r => (r.id === id ? d.robot : r)));
         showToast('Active trading instruments updated');
       }
-    } catch (err) {
+    } catch {
       showToast('Failed to update symbols');
     }
   };
 
   const deleteRobot = (id: RobotId) => {
+    toggleRobotStatus(id, 'stopped');
     setRobots(prev => prev.filter(r => r.id !== id));
     showToast('Robot disconnected from terminal');
   };
@@ -429,11 +504,12 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
       const d = await res.json();
       if (d.success) {
-        setPositions(prev => prev.filter(p => p.ticket !== ticket));
-        showToast(`Position #${ticket} closed successfully`);
+        showToast(`Close order #${ticket} queued for MT5 execution`);
         refreshAllData();
+      } else {
+        showToast(d.error || 'Unable to close trade without live MT5 connection');
       }
-    } catch (err) {
+    } catch {
       showToast('Error closing trade');
     }
   };
@@ -443,11 +519,12 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       const res = await fetch('/api/mt5/positions/close-all', { method: 'POST' });
       const d = await res.json();
       if (d.success) {
-        setPositions([]);
-        showToast(`Emergency: Closed all ${d.closedCount} positions`);
+        showToast(`Close All queued for ${d.terminalCount} online MT5 terminal(s)`);
         refreshAllData();
+      } else {
+        showToast(d.error || 'No online MT5 terminal connected');
       }
-    } catch (err) {
+    } catch {
       showToast('Error closing positions');
     }
   };
@@ -461,10 +538,12 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
       const d = await res.json();
       if (d.success) {
-        setPositions(prev => prev.map(p => (p.ticket === ticket ? d.position : p)));
-        showToast(`SL/TP updated for #${ticket}`);
+        showToast(`SL/TP modification queued for MT5 ticket #${ticket}`);
+        refreshAllData();
+      } else {
+        showToast(d.error || 'No online MT5 terminal connected');
       }
-    } catch (err) {
+    } catch {
       showToast('Failed to modify position');
     }
   };
@@ -481,7 +560,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         setRiskSettingsState(d.riskSettings);
         showToast('Daily risk parameters synchronized');
       }
-    } catch (err) {
+    } catch {
       showToast('Failed to update risk controls');
     }
   };
@@ -494,7 +573,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         setRiskSettingsState(d.riskSettings);
         showToast('Daily drawdown & target counters reset');
       }
-    } catch (err) {
+    } catch {
       showToast('Failed to reset daily counters');
     }
   };
@@ -508,29 +587,46 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     setIsRobotSettingsModalOpen(true);
   };
 
-  const downloadEAScript = () => {
-    window.location.href = '/api/mt5/bridge/download-ea';
-    showToast('Downloading Spectre_Bridge_EA.mq5...');
+  const downloadEAScript = async () => {
+    try {
+      const res = await fetch('/api/mt5/bridge/download-ea');
+      if (!res.ok) throw new Error('Download failed');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Spectre_Bridge_EA.mq5';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded Spectre_Bridge_EA.mq5');
+    } catch {
+      showToast('Failed to download Spectre_Bridge_EA.mq5');
+    }
   };
 
   const clearAlertCount = () => {
     setUnreadAlertCount(0);
   };
 
-  // The active robot on dashboard
+  const clearStartError = () => {
+    setStartError(null);
+  };
+
   const selectedRobot = robots.find(r => r.id === selectedRobotId) || robots[0] || {
     id: 'crt_ai' as RobotId,
     name: 'CRT SMART TRADER',
-    displayName: 'SPECTRE X PLUS',
+    displayName: 'SPECTRE X PLUS (CRT)',
     tagline: 'Candle Range Theory & Liquidity Sweeps',
     strategy: 'CRT (Candle Range Theory)',
     avatar: '/assets/aistudio/image_20261024-170351__9325d73b.png',
-    status: 'running',
-    assignedSymbols: ['XAUUSD', 'EURUSD', 'BTCUSD'],
+    status: 'stopped',
+    assignedSymbols: ['XAUUSD', 'EURUSD'],
     settings: {
       lotType: 'risk_percent',
-      fixedLot: 0.10,
-      riskPercent: 1.5,
+      fixedLot: 0.01,
+      riskPercent: 1.0,
       maxOpenTrades: 3,
       stopLossPoints: 250,
       takeProfit1Points: 500,
@@ -540,17 +636,17 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       tradeDirection: 'both',
     },
     performance: {
-      totalTrades: 64,
-      winningTrades: 49,
-      losingTrades: 15,
-      winRate: 76.5,
-      grossProfit: 5820.00,
-      grossLoss: 1410.00,
-      netProfit: 4410.00,
-      profitFactor: 4.12,
-      maxDrawdownPercent: 3.8,
-      todayProfit: 340.50,
-      todayTrades: 3,
+      totalTrades: 0,
+      winningTrades: 0,
+      losingTrades: 0,
+      winRate: 0,
+      grossProfit: 0,
+      grossLoss: 0,
+      netProfit: 0,
+      profitFactor: 0,
+      maxDrawdownPercent: 0,
+      todayProfit: 0,
+      todayTrades: 0,
     }
   };
 
@@ -577,6 +673,9 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         selectedRobot,
         setSelectedRobotId: setSelectedRobotIdState,
         toggleRobotStatus,
+        hasVerifiedAccount,
+        startError,
+        clearStartError,
         updateRobotSettings,
         updateRobotSymbols,
         deleteRobot,

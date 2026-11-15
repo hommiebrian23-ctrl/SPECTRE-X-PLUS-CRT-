@@ -41,6 +41,9 @@ export const MetatraderView: React.FC = () => {
 
   const [testingId, setTestingId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [confirmDeleteAccountId, setConfirmDeleteAccountId] = useState<string | null>(null);
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false);
+  const [confirmCloseTicket, setConfirmCloseTicket] = useState<number | null>(null);
 
   const handleTest = async (id: string) => {
     setTestingId(id);
@@ -106,10 +109,36 @@ export const MetatraderView: React.FC = () => {
           <span className="text-[11px] text-zinc-500 font-mono">Any broker supported</span>
         </div>
 
+        {accounts.length === 0 ? (
+          <div className="cyber-panel rounded-3xl p-8 text-center space-y-3 border-dashed border-white/15">
+            <Server className="w-9 h-9 mx-auto text-[var(--accent-color)] opacity-80" />
+            <div>
+              <h3 className="text-sm font-black uppercase tracking-wide text-white">No Broker Accounts Connected</h3>
+              <p className="text-xs text-zinc-400 max-w-md mx-auto mt-1">
+                Register your real Demo or Live MT5 broker login and attach <span className="font-mono text-zinc-200">Spectre_Bridge_EA.mq5</span> on your MT5 Desktop/VPS terminal to stream real balance, equity, and positions.
+              </p>
+            </div>
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                onClick={() => setIsAddAccountModalOpen(true)}
+                className="px-4 py-2 rounded-xl bg-[var(--accent-color)] text-white text-xs font-bold uppercase glow-accent"
+              >
+                Add MT5 Broker Login
+              </button>
+              <button
+                onClick={() => setIsEASetupModalOpen(true)}
+                className="px-4 py-2 rounded-xl bg-zinc-900 border border-white/10 text-zinc-200 text-xs font-semibold"
+              >
+                EA Bridge Setup
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
           {accounts.map(acc => {
             const isCurrent = activeAccount?.id === acc.id;
-            const isOnline = acc.status === 'connected';
+            const isVerifiedOnline = Boolean(acc.terminalOnline && acc.status === 'connected' && acc.brokerVerified);
+            const isMismatch = acc.verificationStatus === 'mismatch';
 
             return (
               <div
@@ -122,7 +151,9 @@ export const MetatraderView: React.FC = () => {
                 <div className="flex items-start justify-between gap-2 mb-2">
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-600'}`} />
+                      <span className={`w-2 h-2 rounded-full ${
+                        isVerifiedOnline ? 'bg-emerald-400 animate-pulse' : isMismatch ? 'bg-red-500' : 'bg-zinc-600'
+                      }`} />
                       <h3 className="text-sm font-bold text-white tracking-tight">{acc.name}</h3>
                     </div>
                     <span className="text-[11px] text-zinc-400 block mt-0.5">{acc.broker}</span>
@@ -133,6 +164,26 @@ export const MetatraderView: React.FC = () => {
                   }`}>
                     {acc.accountType}
                   </span>
+                </div>
+
+                {/* Broker Verification Badge */}
+                <div className="mb-2.5">
+                  {isVerifiedOnline ? (
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold uppercase text-emerald-400">
+                      <ShieldCheck className="w-3 h-3" /> Verified Broker Data
+                    </div>
+                  ) : isMismatch ? (
+                    <div className="p-2 rounded-lg bg-red-950/40 border border-red-500/40 text-[10px] text-red-300 space-y-0.5">
+                      <div className="font-bold uppercase text-red-400 flex items-center gap-1">
+                        <AlertCircle className="w-3 h-3" /> Broker Details Mismatch
+                      </div>
+                      <p>{acc.verificationError || 'Registered login, server, or account type did not match live MT5 broker data.'}</p>
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-800 border border-white/10 text-[10px] font-semibold uppercase text-zinc-400">
+                      <Clock className="w-3 h-3 text-amber-400" /> Unverified · Attach MT5 EA
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1 font-mono text-xs my-3 text-zinc-300">
@@ -146,15 +197,19 @@ export const MetatraderView: React.FC = () => {
                   </div>
                   <div className="flex justify-between">
                     <span className="text-zinc-500 font-sans">Balance:</span>
-                    <span className="text-white font-bold">${acc.balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                    <span className="text-white font-bold">
+                      {isVerifiedOnline ? `${acc.currency} ${acc.balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : 'Awaiting Verification'}
+                    </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-zinc-500 font-sans">Equity:</span>
-                    <span className="text-emerald-400 font-bold">${acc.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                    <span className="text-emerald-400 font-bold">
+                      {isVerifiedOnline ? `${acc.currency} ${acc.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—'}
+                    </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-zinc-500 font-sans">Leverage:</span>
-                    <span className="text-zinc-300">1:{acc.leverage}</span>
+                    <span className="text-zinc-300">{isVerifiedOnline && acc.leverage ? `1:${acc.leverage}` : '—'}</span>
                   </div>
                 </div>
 
@@ -168,10 +223,10 @@ export const MetatraderView: React.FC = () => {
                     disabled={testingId === acc.id}
                     className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-medium disabled:opacity-50"
                   >
-                    {testingId === acc.id ? 'Pinging...' : 'Test Ping'}
+                    {testingId === acc.id ? 'Checking...' : 'Check Status'}
                   </button>
 
-                  {isOnline ? (
+                  {isVerifiedOnline ? (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -189,27 +244,46 @@ export const MetatraderView: React.FC = () => {
                       }}
                       className="px-2.5 py-1 rounded bg-emerald-900/60 hover:bg-emerald-800 text-emerald-200 font-medium"
                     >
-                      Connect
+                      Sync EA
                     </button>
                   )}
 
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (confirm(`Remove MT5 Account ${acc.login}?`)) {
-                        deleteAccount(acc.id);
-                      }
-                    }}
-                    className="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-white/5"
-                    title="Delete Account"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmDeleteAccountId === acc.id ? (
+                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        onClick={() => {
+                          deleteAccount(acc.id);
+                          setConfirmDeleteAccountId(null);
+                        }}
+                        className="px-2 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-bold"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteAccountId(null)}
+                        className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteAccountId(acc.id);
+                      }}
+                      className="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-white/5"
+                      title="Delete Account"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Live Positions & Trade Execution Desk */}
@@ -238,17 +312,33 @@ export const MetatraderView: React.FC = () => {
             </div>
 
             {positions.length > 0 && (
-              <button
-                onClick={() => {
-                  if (confirm('EMERGENCY: Close all open positions across connected MT5 terminals?')) {
-                    closeAllPositions();
-                  }
-                }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600/80 hover:bg-red-600 text-white font-bold text-xs uppercase tracking-wider glow-accent transition-all"
-              >
-                <XOctagon className="w-4 h-4" />
-                Close All
-              </button>
+              confirmCloseAll ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => {
+                      closeAllPositions();
+                      setConfirmCloseAll(false);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs uppercase tracking-wider glow-accent transition-all"
+                  >
+                    Confirm Close All
+                  </button>
+                  <button
+                    onClick={() => setConfirmCloseAll(false)}
+                    className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setConfirmCloseAll(true)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600/80 hover:bg-red-600 text-white font-bold text-xs uppercase tracking-wider glow-accent transition-all"
+                >
+                  <XOctagon className="w-4 h-4" />
+                  Close All
+                </button>
+              )
             )}
           </div>
         </div>
@@ -324,16 +414,32 @@ export const MetatraderView: React.FC = () => {
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            onClick={() => {
-                              if (confirm(`Execute market close for #${pos.ticket} (${pos.symbol})?`)) {
-                                closePosition(pos.ticket);
-                              }
-                            }}
-                            className="px-2 py-1 rounded-lg bg-red-950/60 hover:bg-red-900 border border-red-500/30 text-red-300 text-xs font-semibold"
-                          >
-                            Close
-                          </button>
+                          {confirmCloseTicket === pos.ticket ? (
+                            <>
+                              <button
+                                onClick={() => {
+                                  closePosition(pos.ticket);
+                                  setConfirmCloseTicket(null);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                onClick={() => setConfirmCloseTicket(null)}
+                                className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              onClick={() => setConfirmCloseTicket(pos.ticket)}
+                              className="px-2 py-1 rounded-lg bg-red-950/60 hover:bg-red-900 border border-red-500/30 text-red-300 text-xs font-semibold"
+                            >
+                              Close
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

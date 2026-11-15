@@ -1,47 +1,49 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { 
   Trash2, 
   Play, 
-  Pause, 
+  Square,
   TrendingUp, 
   Plus, 
-  CheckCircle, 
   Terminal, 
-  ShieldCheck, 
-  ArrowUpRight, 
-  Sparkles,
-  Layers,
   ChevronRight,
-  Radio,
   Sliders,
-  DollarSign
+  Radio,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 
 export const HomeDashboard: React.FC = () => {
   const {
-    user,
+    accounts,
     activeAccount,
     selectedRobot,
     setSelectedRobotId,
     robots,
     toggleRobotStatus,
+    hasVerifiedAccount,
+    startError,
     setIsSymbolModalOpen,
     setIsDeleteRobotModalOpen,
     setIsAddAccountModalOpen,
+    setIsEASetupModalOpen,
     openRobotSettings,
-    setIsChartScannerModalOpen,
     riskSettings,
     positions,
     logs,
     setActiveTab,
   } = useTrading();
 
-  const isRobotRunning = selectedRobot.status === 'running';
+  const verifiedAccount =
+    (activeAccount?.terminalOnline && activeAccount?.brokerVerified ? activeAccount : null) ||
+    accounts.find(a => a.status === 'connected' && a.terminalOnline && a.brokerVerified) ||
+    null;
 
-  // Calculate live daily target progress percentage
+  const isRobotRunning = selectedRobot.status === 'running' && Boolean(verifiedAccount);
+  const statusLabel = isRobotRunning ? 'RUNNING' : 'STOPPED';
+
   const targetPercent = Math.min(100, Math.max(0, (riskSettings.todayProfit / (riskSettings.maxDailyProfitTarget || 1000)) * 100));
-  const drawdownPercent = activeAccount ? Math.min(100, Math.max(0, (riskSettings.todayLoss / (riskSettings.maxDailyLossAmount || 750)) * 100)) : 0;
 
   return (
     <div className="relative pb-24 pt-2 max-w-xl mx-auto px-4">
@@ -51,59 +53,76 @@ export const HomeDashboard: React.FC = () => {
         style={{ backgroundColor: 'var(--accent-color)' }}
       />
 
-      {/* Hero Centerpiece: Circular Avatar & Robot Identification */}
+      {/* Hero Centerpiece: Circular RUNNING / STOPPED Core & Robot Identification */}
       <div className="flex flex-col items-center text-center mt-2 mb-6">
-        {/* Glowing Robot Avatar Frame */}
         <div className="relative group cursor-pointer" onClick={() => openRobotSettings(selectedRobot.id)}>
           {/* Outer Pulsating Ring */}
           <div 
-            className={`absolute -inset-1.5 rounded-full blur-md opacity-70 transition-all duration-700 ${
-              isRobotRunning ? 'animate-pulse' : 'opacity-20'
+            className={`absolute -inset-1.5 rounded-full blur-md transition-all duration-700 ${
+              isRobotRunning ? 'opacity-75 animate-pulse' : 'opacity-25'
             }`}
-            style={{ backgroundColor: 'var(--accent-color)' }}
+            style={{ backgroundColor: isRobotRunning ? '#10B981' : 'var(--accent-color)' }}
           />
 
-          {/* Avatar Container with High-Res Cyborg Artwork */}
-          <div className="relative w-44 h-44 sm:w-48 sm:h-48 rounded-full p-1 bg-black border-2 border-[var(--accent-color)] glow-accent shadow-2xl overflow-hidden flex items-center justify-center">
-            <img
-              src={selectedRobot.avatar || '/assets/aistudio/image_20261024-170351__9325d73b.png'}
-              alt={selectedRobot.displayName}
-              className="w-full h-full object-cover rounded-full scale-105 group-hover:scale-110 transition-transform duration-500"
-              referrerPolicy="no-referrer"
+          {/* Circular Status Core replacing picture */}
+          <div
+            className={`relative w-44 h-44 sm:w-48 sm:h-48 rounded-full p-3 bg-[#080a0f] border-2 shadow-2xl overflow-hidden flex flex-col items-center justify-center transition-all duration-300 ${
+              isRobotRunning
+                ? 'border-emerald-400 shadow-[0_0_30px_rgba(16,185,129,0.4)]'
+                : 'border-[var(--accent-color)] glow-accent'
+            }`}
+          >
+            {/* Subtle cyber radar ring inside circle */}
+            <div
+              className={`absolute inset-3 rounded-full border border-dashed pointer-events-none ${
+                isRobotRunning ? 'border-emerald-500/40 animate-[spin_18s_linear_infinite]' : 'border-white/10'
+              }`}
             />
-            {/* Live radar overlay sweep when active */}
-            {isRobotRunning && (
-              <div className="absolute inset-0 rounded-full bg-gradient-to-t from-[var(--accent-color)]/25 via-transparent to-transparent pointer-events-none" />
-            )}
-          </div>
 
-          {/* Quick status badge */}
-          <div className="absolute bottom-1 right-2 bg-black/90 border border-white/20 rounded-full px-2.5 py-0.5 flex items-center gap-1.5 shadow-lg">
-            <span className={`w-2 h-2 rounded-full ${isRobotRunning ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-            <span className="text-[10px] font-mono font-bold tracking-wider text-white uppercase">
-              {selectedRobot.status}
+            <span
+              className={`text-[10px] font-mono uppercase tracking-[0.22em] mb-1 flex items-center gap-1 ${
+                isRobotRunning
+                  ? 'text-emerald-400'
+                  : hasVerifiedAccount
+                    ? 'text-emerald-400/90'
+                    : 'text-amber-400'
+              }`}
+            >
+              {isRobotRunning
+                ? `VERIFIED ${verifiedAccount?.accountType} ACTIVE`
+                : hasVerifiedAccount
+                  ? `${verifiedAccount?.accountType} VERIFIED · READY`
+                  : 'BROKER NOT VERIFIED'}
+            </span>
+
+            <span
+              className={`text-2xl sm:text-3xl font-black tracking-widest uppercase select-none ${
+                isRobotRunning
+                  ? 'text-emerald-400 drop-shadow-[0_0_14px_rgba(16,185,129,0.7)]'
+                  : 'text-[var(--accent-color)] glow-text'
+              }`}
+            >
+              {statusLabel}
+            </span>
+
+            <span className="text-[10px] font-mono text-zinc-400 mt-1.5">
+              {selectedRobot.assignedSymbols.length} Symbols · {selectedRobot.settings.lotType === 'fixed' ? `${selectedRobot.settings.fixedLot} Lot` : `${selectedRobot.settings.riskPercent}% Risk`}
             </span>
           </div>
         </div>
 
         {/* Robot Identity Prose */}
         <div className="mt-4">
-          <p className="text-xs uppercase tracking-widest text-zinc-400 font-medium">Your Trading With</p>
+          <p className="text-xs uppercase tracking-widest text-zinc-400 font-medium">You&apos;re Trading With</p>
           <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white uppercase mt-0.5 glow-text">
             {selectedRobot.displayName}
           </h1>
-          <p className="text-[11px] text-zinc-400 max-w-xs mx-auto mt-0.5">{selectedRobot.tagline}</p>
-
-          {/* Powered by Pill */}
-          <div className="inline-flex items-center gap-1.5 mt-2.5 px-4 py-1 rounded-full bg-black/80 border border-[var(--accent-color)]/50 glow-border">
-            <span className="text-xs text-zinc-300">Powered By</span>
-            <span className="text-xs font-black tracking-wider text-[var(--accent-color)] uppercase">EA Merge</span>
-          </div>
+          <p className="text-[11px] text-zinc-400 max-w-xs mx-auto mt-1">{selectedRobot.tagline}</p>
         </div>
       </div>
 
-      {/* The 3 Iconic Action Buttons Container (Reference Image 2) */}
-      <div className="bg-[#10131a]/90 backdrop-blur-xl border border-white/10 rounded-full p-2.5 shadow-xl max-w-sm mx-auto mb-6 flex items-center justify-between">
+      {/* The 3 Iconic Action Buttons Container */}
+      <div className="bg-[#10131a]/90 backdrop-blur-xl border border-white/10 rounded-full p-2.5 shadow-xl max-w-sm mx-auto mb-4 flex items-center justify-between">
         {/* Button 1: DELETE */}
         <button
           onClick={() => setIsDeleteRobotModalOpen(true)}
@@ -115,22 +134,24 @@ export const HomeDashboard: React.FC = () => {
           <span className="text-[10px] font-extrabold uppercase tracking-wider text-white">DELETE</span>
         </button>
 
-        {/* Button 2: START / STOP (Central Primary Action) */}
+        {/* Button 2: START / STOP */}
         <button
-          onClick={() => toggleRobotStatus(selectedRobot.id, isRobotRunning ? 'paused' : 'running')}
+          onClick={() => toggleRobotStatus(selectedRobot.id, isRobotRunning ? 'stopped' : 'running')}
           className="group flex flex-col items-center justify-center gap-1 w-24 py-1.5 rounded-full hover:bg-white/5 active:scale-95 transition-all"
         >
           <div 
-            className="w-14 h-14 rounded-full bg-[var(--accent-color)] flex items-center justify-center text-white glow-accent shadow-2xl group-hover:scale-105 transition-transform"
+            className={`w-14 h-14 rounded-full flex items-center justify-center text-white shadow-2xl group-hover:scale-105 transition-transform ${
+              isRobotRunning ? 'bg-emerald-500 shadow-[0_0_24px_rgba(16,185,129,0.5)]' : 'bg-[var(--accent-color)] glow-accent'
+            }`}
           >
             {isRobotRunning ? (
-              <Pause className="w-7 h-7 fill-white" />
+              <Square className="w-6 h-6 fill-white" />
             ) : (
               <Play className="w-7 h-7 fill-white translate-x-0.5" />
             )}
           </div>
           <span className="text-[11px] font-black uppercase tracking-wider text-white">
-            {isRobotRunning ? 'PAUSE' : 'START'}
+            {isRobotRunning ? 'STOP' : 'START'}
           </span>
         </button>
 
@@ -146,35 +167,87 @@ export const HomeDashboard: React.FC = () => {
         </button>
       </div>
 
-      {/* Financial Telemetry Banner */}
+      {/* Verification Guard Notice when No Verified Demo/Live Broker Account is Connected */}
+      {(!hasVerifiedAccount || startError) && (
+        <div className={`mb-5 rounded-2xl p-3.5 border text-xs ${
+          startError
+            ? 'bg-red-950/35 border-red-500/40 text-red-200'
+            : 'bg-[#11131c]/90 border-amber-500/30 text-zinc-300'
+        }`}>
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className={`w-4 h-4 shrink-0 mt-0.5 ${startError ? 'text-red-400' : 'text-amber-400'}`} />
+            <div className="flex-1 space-y-2">
+              <div>
+                <p className="font-bold text-white uppercase text-[11px] tracking-wide">
+                  {startError ? 'Start Blocked · Broker Verification Required' : 'Connect & Verify Demo or Live Broker Account'}
+                </p>
+                <p className="text-[11px] opacity-85 mt-0.5">
+                  {startError || 'Robots stay STOPPED until your real Demo or Live MT5 broker details are connected and verified via live MT5 EA telemetry.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={() => setIsAddAccountModalOpen(true)}
+                  className="px-3 py-1 rounded-lg bg-[var(--accent-color)] text-white font-bold text-[10px] uppercase"
+                >
+                  Connect MT5 Account
+                </button>
+                <button
+                  onClick={() => setIsEASetupModalOpen(true)}
+                  className="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-[10px] uppercase"
+                >
+                  EA Bridge Setup
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {verifiedAccount && isRobotRunning && (
+        <div className="mb-5 rounded-2xl px-3.5 py-2.5 bg-emerald-950/25 border border-emerald-500/30 flex items-center justify-between text-[11px] text-emerald-300">
+          <span className="flex items-center gap-1.5 font-semibold">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            Verified {verifiedAccount.accountType} Broker Data · {verifiedAccount.broker} #{verifiedAccount.login}
+          </span>
+          <span className="font-mono text-[10px] text-emerald-400 font-bold">RUNNING</span>
+        </div>
+      )}
+
+      {/* Real Broker Account Telemetry Banner */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-6">
-        {/* Balance */}
         <div className="bg-[#0e1017]/90 border border-white/5 rounded-2xl p-3 flex flex-col justify-between">
           <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">Balance</span>
           <div className="mt-1">
             <span className="text-lg font-mono font-bold text-white tracking-tight tabular-nums">
-              ${activeAccount?.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) || '0.00'}
+              {activeAccount && activeAccount.terminalOnline
+                ? `${activeAccount.currency} ${activeAccount.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : '—'}
             </span>
           </div>
-          <span className="text-[10px] text-zinc-500">{activeAccount?.currency || 'USD'}</span>
+          <span className="text-[10px] text-zinc-500 truncate">
+            {activeAccount ? `${activeAccount.broker} (${activeAccount.accountType})` : 'No broker connected'}
+          </span>
         </div>
 
-        {/* Equity */}
         <div className="bg-[#0e1017]/90 border border-white/5 rounded-2xl p-3 flex flex-col justify-between">
           <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">Current Equity</span>
           <div className="mt-1">
             <span className="text-lg font-mono font-bold text-white tracking-tight tabular-nums">
-              ${activeAccount?.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) || '0.00'}
+              {activeAccount && activeAccount.terminalOnline
+                ? `${activeAccount.currency} ${activeAccount.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : '—'}
             </span>
           </div>
-          <span className="text-[10px] text-emerald-400 font-mono">
-            {activeAccount && activeAccount.profit >= 0 ? '+' : ''}${activeAccount?.profit.toFixed(2) || '0.00'} Floating
+          <span className={`text-[10px] font-mono ${activeAccount && activeAccount.profit < 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+            {activeAccount && activeAccount.terminalOnline
+              ? `${activeAccount.profit >= 0 ? '+' : ''}${activeAccount.profit.toFixed(2)} Floating`
+              : 'Awaiting MT5 EA'}
           </span>
         </div>
 
-        {/* Today's Profit */}
         <div className="bg-[#0e1017]/90 border border-white/5 rounded-2xl p-3 flex flex-col justify-between">
-          <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">Today's Profit</span>
+          <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">Today&apos;s Profit</span>
           <div className="mt-1">
             <span className="text-lg font-mono font-bold text-emerald-400 tracking-tight tabular-nums">
               +${riskSettings.todayProfit.toFixed(2)}
@@ -188,7 +261,6 @@ export const HomeDashboard: React.FC = () => {
           </div>
         </div>
 
-        {/* Daily Drawdown */}
         <div className="bg-[#0e1017]/90 border border-white/5 rounded-2xl p-3 flex flex-col justify-between">
           <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">Daily DD Limit</span>
           <div className="mt-1">
@@ -202,16 +274,19 @@ export const HomeDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Connected Robots Section (Direct match to Reference Image 2) */}
+      {/* Connected Robots Section */}
       <div className="mb-6">
         <div className="flex items-center justify-between mb-3 px-1">
           <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">Connected Robots:</h2>
-          <span className="text-xs text-zinc-400 font-mono">{robots.length} Online</span>
+          <span className="text-xs text-zinc-400 font-mono">
+            {robots.filter(r => r.status === 'running').length} / {robots.length} Running
+          </span>
         </div>
 
         <div className="space-y-2.5">
           {robots.map(robot => {
             const isSelected = robot.id === selectedRobot.id;
+            const robotActive = robot.status === 'running';
 
             return (
               <div
@@ -224,23 +299,22 @@ export const HomeDashboard: React.FC = () => {
                 }`}
               >
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full overflow-hidden bg-black border border-white/20 shrink-0">
-                    <img 
-                      src={robot.avatar} 
-                      alt={robot.name} 
-                      className="w-full h-full object-cover"
-                      referrerPolicy="no-referrer"
-                    />
+                  <div className={`w-10 h-10 rounded-full flex items-center justify-center font-mono text-[9px] font-black border shrink-0 ${
+                    robotActive
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                      : 'bg-black/60 border-white/20 text-zinc-400'
+                  }`}>
+                    {robotActive ? 'RUN' : 'STOP'}
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                      <span className={`w-1.5 h-1.5 rounded-full ${robotActive ? 'bg-emerald-400' : 'bg-white/60'}`} />
                       <h3 className="text-sm font-black tracking-wide uppercase">{robot.displayName}</h3>
                     </div>
                     <div className="flex items-center gap-2 text-[11px] opacity-80 mt-0.5">
                       <span>{robot.strategy}</span>
                       <span>·</span>
-                      <span className="font-mono">{robot.assignedSymbols.slice(0, 3).join(', ')}</span>
+                      <span className="font-mono">{robot.assignedSymbols.slice(0, 3).join(', ') || 'No symbols'}</span>
                     </div>
                   </div>
                 </div>
@@ -264,7 +338,7 @@ export const HomeDashboard: React.FC = () => {
             );
           })}
 
-          {/* "+ CONNECT YOUR EDGE EA (USE LICENSE KEY)" Button */}
+          {/* Connect Real MT5 Account Button */}
           <button
             onClick={() => setIsAddAccountModalOpen(true)}
             className="w-full flex items-center gap-3 p-3.5 rounded-2xl bg-[var(--accent-color)] text-white glow-accent hover:brightness-110 active:scale-[0.99] transition-all shadow-lg shadow-red-950/40"
@@ -273,14 +347,14 @@ export const HomeDashboard: React.FC = () => {
               <Plus className="w-5 h-5 text-white" />
             </div>
             <div className="text-left">
-              <div className="text-xs font-black uppercase tracking-wider">CONNECT YOUR EDGE EA</div>
-              <div className="text-[10px] tracking-wide text-white/80 uppercase font-mono">USE LICENSE KEY</div>
+              <div className="text-xs font-black uppercase tracking-wider">CONNECT YOUR MT5 ACCOUNT</div>
+              <div className="text-[10px] tracking-wide text-white/80 uppercase font-mono">DEMO OR LIVE BROKER LOGIN</div>
             </div>
           </button>
         </div>
       </div>
 
-      {/* Live Terminal Console Drawer Preview (Reference Image 3) */}
+      {/* Live Terminal Console */}
       <div className="bg-[#0b0d13] border border-white/10 rounded-2xl p-4 shadow-xl">
         <div className="flex items-center justify-between pb-2.5 border-b border-white/10 mb-3">
           <div className="flex items-center gap-2">
@@ -288,21 +362,30 @@ export const HomeDashboard: React.FC = () => {
             <span className="text-xs font-extrabold uppercase tracking-wider text-white">Live Execution Console</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-[10px] font-mono text-zinc-400">Server Connected</span>
+            <span className={`w-2 h-2 rounded-full ${activeAccount?.terminalOnline ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'}`} />
+            <span className="text-[10px] font-mono text-zinc-400">
+              {activeAccount?.terminalOnline ? `MT5 #${activeAccount.login} Connected` : 'No MT5 Terminal Connected'}
+            </span>
           </div>
         </div>
 
         <div className="space-y-1.5 font-mono text-xs text-zinc-300 max-h-32 overflow-y-auto pr-1">
-          {logs.slice(0, 4).map(log => (
-            <div key={log.id} className="flex items-start gap-2 leading-relaxed">
-              <span className="text-[10px] text-zinc-500 whitespace-nowrap">{log.timestamp}</span>
-              <span className="text-zinc-400">›</span>
-              <span className="text-zinc-200">
-                <strong className="text-white">{log.title}:</strong> {log.message}
-              </span>
+          {logs.length === 0 ? (
+            <div className="py-3 text-center text-zinc-500 text-[11px] flex items-center justify-center gap-2">
+              <Radio className="w-3.5 h-3.5 opacity-60" />
+              <span>Connect your MT5 broker account and start a robot to stream live execution logs.</span>
             </div>
-          ))}
+          ) : (
+            logs.slice(0, 4).map(log => (
+              <div key={log.id} className="flex items-start gap-2 leading-relaxed">
+                <span className="text-[10px] text-zinc-500 whitespace-nowrap">{log.timestamp}</span>
+                <span className="text-zinc-400">›</span>
+                <span className="text-zinc-200">
+                  <strong className="text-white">{log.title}:</strong> {log.message}
+                </span>
+              </div>
+            ))
+          )}
         </div>
 
         <div className="mt-3 pt-2.5 border-t border-white/5 flex items-center justify-between text-[11px]">

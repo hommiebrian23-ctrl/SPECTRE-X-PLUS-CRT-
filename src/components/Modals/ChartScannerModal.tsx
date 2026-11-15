@@ -1,18 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useTrading } from '../../context/TradingContext.tsx';
 import { 
   X, 
   Scan, 
   Upload, 
   Sparkles, 
-  Zap, 
-  Target, 
-  ShieldAlert, 
-  CheckCircle2, 
+  AlertCircle,
   ArrowRight,
-  TrendingUp,
-  TrendingDown,
-  Layers,
   Image as ImageIcon
 } from 'lucide-react';
 
@@ -21,21 +15,47 @@ export const ChartScannerModal: React.FC = () => {
     isChartScannerModalOpen, 
     setIsChartScannerModalOpen, 
     selectedRobot,
+    accounts,
     showToast 
   } = useTrading();
 
   const [symbol, setSymbol] = useState('XAUUSD');
   const [timeframe, setTimeframe] = useState('M15');
   const [strategy, setStrategy] = useState(selectedRobot.displayName || 'CRT SMART TRADER');
-  const [selectedPreset, setSelectedPreset] = useState<'sample_gold' | 'sample_btc' | 'sample_eur'>('sample_gold');
+  const [imageBase64, setImageBase64] = useState<string | null>(null);
+  const [fileName, setFileName] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<any>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!isChartScannerModalOpen) return null;
 
+  const hasOnlineTerminal = accounts.some(a => a.terminalOnline);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg(null);
+    setFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setImageBase64(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleScan = async () => {
+    if (!imageBase64) {
+      setErrorMsg('Please upload a real MT5/TradingView chart screenshot before running Gemini Vision analysis.');
+      return;
+    }
+
     setIsAnalyzing(true);
     setAnalysisResult(null);
+    setErrorMsg(null);
 
     try {
       const res = await fetch('/api/ai/chart-scanner', {
@@ -45,24 +65,34 @@ export const ChartScannerModal: React.FC = () => {
           symbol,
           timeframe,
           robotStrategy: strategy,
-          sampleId: selectedPreset,
+          imageBase64,
         })
       });
 
       const data = await res.json();
-      if (data.success && data.analysis) {
+      if (res.ok && data.success && data.analysis) {
         setAnalysisResult(data.analysis);
         showToast(`AI Analysis generated: ${data.analysis.signal} setup on ${symbol}`);
+      } else {
+        const msg = data.error || 'Chart scan failed.';
+        setErrorMsg(msg);
+        showToast(msg);
       }
-    } catch (err) {
-      showToast('Chart scan failed');
+    } catch {
+      const msg = 'Network error while communicating with Chart Scanner API.';
+      setErrorMsg(msg);
+      showToast(msg);
     } finally {
       setIsAnalyzing(false);
     }
   };
 
   const handleDispatch = () => {
-    showToast(`Order dispatched to MT5 Desktop EA for ${symbol}!`);
+    if (!hasOnlineTerminal) {
+      showToast('No online MT5 Desktop EA detected. Connect your MT5 terminal first.');
+      return;
+    }
+    showToast(`Signal logged for ${symbol}. Automated execution follows active robot rules.`);
     setIsChartScannerModalOpen(false);
   };
 
@@ -83,7 +113,7 @@ export const ChartScannerModal: React.FC = () => {
                 </span>
               </h2>
               <p className="text-xs text-zinc-400">
-                Scans candlestick order flow, CRT sweeps, and EMA momentum
+                Upload a real chart screenshot to scan CRT sweeps, FVGs, and EMA momentum
               </p>
             </div>
           </div>
@@ -102,17 +132,13 @@ export const ChartScannerModal: React.FC = () => {
           <div className="grid grid-cols-3 gap-2.5">
             <div>
               <label className="text-zinc-400 block mb-1">Target Symbol</label>
-              <select
+              <input
+                type="text"
                 value={symbol}
-                onChange={(e) => setSymbol(e.target.value)}
-                className="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white font-mono outline-none"
-              >
-                <option value="XAUUSD">XAUUSD (Gold)</option>
-                <option value="BTCUSD">BTCUSD (Bitcoin)</option>
-                <option value="EURUSD">EURUSD</option>
-                <option value="US30">US30 (Dow Jones)</option>
-                <option value="NAS100">NAS100</option>
-              </select>
+                onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+                placeholder="e.g. XAUUSD"
+                className="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white font-mono outline-none uppercase"
+              />
             </div>
 
             <div>
@@ -143,67 +169,59 @@ export const ChartScannerModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Chart Preset Selection / Upload */}
-          <div className="p-3.5 rounded-2xl bg-zinc-900/60 border border-white/10">
-            <span className="text-zinc-400 block mb-2 font-semibold">Select Live Chart Pattern or Upload Custom:</span>
-            <div className="grid grid-cols-3 gap-2">
+          {/* Real Chart Screenshot Upload */}
+          <div className="p-4 rounded-2xl bg-zinc-900/60 border border-dashed border-white/20 text-center">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            {imageBase64 ? (
+              <div className="space-y-2.5">
+                <img
+                  src={imageBase64}
+                  alt="Uploaded Chart"
+                  className="max-h-48 mx-auto rounded-xl border border-white/10 object-contain"
+                />
+                <div className="flex items-center justify-center gap-3">
+                  <span className="text-[11px] font-mono text-zinc-400 truncate max-w-[220px]">{fileName}</span>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-semibold text-[11px]"
+                  >
+                    Replace Chart
+                  </button>
+                </div>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedPreset('sample_gold');
-                  setSymbol('XAUUSD');
-                  setTimeframe('M15');
-                }}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
-                  selectedPreset === 'sample_gold' 
-                    ? 'border-[var(--accent-color)] bg-[var(--accent-color)]/10 text-white' 
-                    : 'border-white/10 bg-black/40 text-zinc-400'
-                }`}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full py-5 flex flex-col items-center justify-center gap-2 text-zinc-400 hover:text-white transition-colors"
               >
-                <span className="font-mono font-bold block text-white text-xs">XAUUSD M15</span>
-                <span className="text-[10px] text-zinc-400 block mt-0.5">4H Low Liquidity Sweep</span>
+                <div className="w-11 h-11 rounded-2xl bg-black/70 border border-white/10 flex items-center justify-center text-[var(--accent-color)]">
+                  <Upload className="w-5 h-5" />
+                </div>
+                <span className="font-bold text-white text-xs">Upload MT5 / TradingView Chart Screenshot</span>
+                <span className="text-[11px] text-zinc-500">PNG, JPG, or WEBP candlestick snapshot</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedPreset('sample_btc');
-                  setSymbol('BTCUSD');
-                  setTimeframe('M5');
-                }}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
-                  selectedPreset === 'sample_btc' 
-                    ? 'border-[var(--accent-color)] bg-[var(--accent-color)]/10 text-white' 
-                    : 'border-white/10 bg-black/40 text-zinc-400'
-                }`}
-              >
-                <span className="font-mono font-bold block text-white text-xs">BTCUSD M5</span>
-                <span className="text-[10px] text-zinc-400 block mt-0.5">Straddle Range Break</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedPreset('sample_eur');
-                  setSymbol('EURUSD');
-                  setTimeframe('M15');
-                }}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
-                  selectedPreset === 'sample_eur' 
-                    ? 'border-[var(--accent-color)] bg-[var(--accent-color)]/10 text-white' 
-                    : 'border-white/10 bg-black/40 text-zinc-400'
-                }`}
-              >
-                <span className="font-mono font-bold block text-white text-xs">EURUSD M15</span>
-                <span className="text-[10px] text-zinc-400 block mt-0.5">EMA 9/21 Momentum</span>
-              </button>
-            </div>
+            )}
           </div>
+
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-red-950/40 border border-red-500/40 text-red-300 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
 
           {/* Trigger Scan Button */}
           <button
             onClick={handleScan}
-            disabled={isAnalyzing}
+            disabled={isAnalyzing || !imageBase64}
             className="w-full py-3 rounded-2xl bg-[var(--accent-color)] text-white font-black text-xs uppercase tracking-wider glow-accent hover:brightness-110 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-50"
           >
             {isAnalyzing ? (
@@ -268,7 +286,8 @@ export const ChartScannerModal: React.FC = () => {
                   onClick={handleDispatch}
                   className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-extrabold text-xs uppercase flex items-center gap-1.5 shadow-lg shadow-emerald-950/40"
                 >
-                  Dispatch Signal to MT5 Terminal <ArrowRight className="w-3.5 h-3.5" />
+                  {hasOnlineTerminal ? 'Apply Signal to MT5 Terminal' : 'MT5 Terminal Offline'}
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>

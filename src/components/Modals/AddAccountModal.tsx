@@ -20,17 +20,18 @@ export const AddAccountModal: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !broker || !login || !server) {
-      showToast('Please fill in all broker account details');
+    if (!name.trim() || !broker.trim() || !login.trim() || !password.trim() || !server.trim()) {
+      showToast('Please enter all broker details including login ID, password, and server name');
       return;
     }
 
     setIsSubmitting(true);
     const success = await addAccount({
-      name,
-      broker,
-      login,
-      server,
+      name: name.trim(),
+      broker: broker.trim(),
+      login: login.trim(),
+      password,
+      server: server.trim(),
       accountType,
       currency,
       leverage: parseInt(leverage) || 500,
@@ -114,7 +115,7 @@ export const AddAccountModal: React.FC = () => {
               <input
                 type="number"
                 required
-                placeholder="e.g. 4085807"
+                placeholder="e.g. 12345678"
                 value={login}
                 onChange={(e) => setLogin(e.target.value)}
                 className="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white font-mono outline-none"
@@ -138,7 +139,7 @@ export const AddAccountModal: React.FC = () => {
             <input
               type="text"
               required
-              placeholder="e.g. Exness-MT5Real14 or JustForex-Live"
+              placeholder="e.g. Broker-MT5Live or Broker-MT5Demo"
               value={server}
               onChange={(e) => setServer(e.target.value)}
               className="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-white font-mono outline-none"
