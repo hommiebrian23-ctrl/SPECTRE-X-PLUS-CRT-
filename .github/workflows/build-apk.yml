@@ -37,10 +37,10 @@ jobs:
         with:
           packages: 'platform-tools build-tools;34.0.0 platforms;android-34'
 
-     - name: Build Web App (Verify PWA Manifest & Icons)
-     run: |
-       npm install --legacy-peer-deps
-       npm run build
+      - name: Build Web App (Verify PWA Manifest & Icons)
+        run: |
+          npm install --legacy-peer-deps
+          npm run build
 
       - name: Install Bubblewrap CLI (Android TWA APK Packager)
         run: npm install -g @bubblewrap/cli
@@ -50,6 +50,14 @@ jobs:
           APP_URL: ${{ github.event.inputs.app_url }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'spectre_release_key_2026' }}
         run: |
+          mkdir -p ~/.bubblewrap
+          cat > ~/.bubblewrap/config.json <<EOF
+          {
+            "jdkPath": "${JAVA_HOME}",
+            "androidSdkPath": "${ANDROID_HOME}"
+          }
+          EOF
+
           mkdir -p android-twa
           cd android-twa
           APP_HOST=$(node -e "console.log(new URL(process.env.APP_URL).hostname)")
