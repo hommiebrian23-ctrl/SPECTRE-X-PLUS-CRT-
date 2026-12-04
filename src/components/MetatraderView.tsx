@@ -61,12 +61,12 @@ export const MetatraderView: React.FC = () => {
       {/* Top Header & Cloud API Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
         <div>
-          <h1 className="text-2xl font-black uppercase tracking-tight text-white flex items-center gap-2">
+          <h1 className="text-2xl font-black uppercase tracking-tight text-[#0F172A] dark:text-white flex items-center gap-2">
             <Cloud className="w-6 h-6 text-[var(--accent-color)]" />
             Cloud Broker Accounts
           </h1>
-          <p className="text-xs text-zinc-400 mt-0.5">
-            Direct HTTPS integration via <strong className="text-zinc-200">{publicConfig.providerLabel}</strong> — zero PC bridge required.
+          <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
+            Direct HTTPS integration via <strong className="text-[#0F172A] dark:text-zinc-200">{publicConfig.providerLabel}</strong> — zero PC bridge required.
           </p>
         </div>
 
@@ -74,7 +74,7 @@ export const MetatraderView: React.FC = () => {
           <button
             onClick={handleCloudSync}
             disabled={isSyncing}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs font-bold text-emerald-300 transition-colors disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-xs font-bold text-emerald-700 dark:text-emerald-300 transition-colors disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             {isSyncing ? 'Syncing...' : 'Sync Cloud Accounts'}
@@ -84,7 +84,7 @@ export const MetatraderView: React.FC = () => {
             href={publicConfig.dashboardUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-900 hover:border-[var(--accent-color)] border border-white/10 text-xs font-bold text-white transition-colors"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-zinc-900 hover:border-[var(--accent-color)] border border-[#E2E8F0] dark:border-white/10 text-xs font-bold text-[#0F172A] dark:text-white transition-colors"
           >
             Open Provider Dashboard
             <ExternalLink className="w-3.5 h-3.5 text-[var(--accent-color)]" />
@@ -92,7 +92,7 @@ export const MetatraderView: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('admin')}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:border-[var(--accent-color)] border border-white/10 text-xs font-semibold text-zinc-300"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 hover:border-[var(--accent-color)] border border-[#E2E8F0] dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-zinc-300"
           >
             <Shield className="w-3.5 h-3.5 text-[var(--accent-color)]" />
             Switch API
@@ -109,18 +109,18 @@ export const MetatraderView: React.FC = () => {
       </div>
 
       {/* Active Cloud Provider Banner */}
-      <div className="mb-5 p-3.5 rounded-2xl bg-[#0e1017]/90 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+      <div className="mb-5 p-3.5 rounded-2xl bg-white dark:bg-[#0e1017]/90 border border-[#E2E8F0] dark:border-white/10 shadow-sm dark:shadow-none flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <span className={`w-2.5 h-2.5 rounded-full ${publicConfig.hasApiKey ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-          <span className="font-bold text-white uppercase">{publicConfig.providerLabel}</span>
-          <span className="text-zinc-500 font-mono text-[11px]">{publicConfig.dashboardUrl}</span>
+          <span className={`w-2.5 h-2.5 rounded-full ${publicConfig.hasApiKey ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-amber-500 dark:bg-amber-400'}`} />
+          <span className="font-bold text-[#0F172A] dark:text-white uppercase">{publicConfig.providerLabel}</span>
+          <span className="text-slate-500 dark:text-zinc-500 font-mono text-[11px]">{publicConfig.dashboardUrl}</span>
           {publicConfig.demoOnlyTesting && (
-            <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[10px] font-bold uppercase">
+            <span className="px-2 py-0.5 rounded bg-amber-500/15 dark:bg-amber-500/20 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-bold uppercase">
               Demo Testing Filter ON
             </span>
           )}
         </div>
-        <span className="text-[11px] text-zinc-400">
+        <span className="text-[11px] text-slate-500 dark:text-zinc-400">
           {publicConfig.hasApiKey ? 'API Key Active' : 'Add API Key in Admin Console'}
         </span>
       </div>
@@ -128,22 +128,22 @@ export const MetatraderView: React.FC = () => {
       {/* Connected Accounts Cards List */}
       <div className="mb-8">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs uppercase font-extrabold tracking-wider text-zinc-400">
+          <h2 className="text-xs uppercase font-extrabold tracking-wider text-slate-500 dark:text-zinc-400">
             Connected Cloud Trading Accounts ({accounts.length})
           </h2>
-          <span className="text-[11px] text-zinc-500 font-mono">
+          <span className="text-[11px] text-slate-500 dark:text-zinc-500 font-mono">
             TickerAll · MetaApi · Custom API
           </span>
         </div>
 
         {accounts.length === 0 ? (
-          <div className="cyber-panel rounded-3xl p-8 text-center space-y-3 border-dashed border-white/15">
+          <div className="cyber-panel rounded-3xl p-8 text-center space-y-3 border-dashed border-slate-300 dark:border-white/15">
             <Cloud className="w-9 h-9 mx-auto text-[var(--accent-color)] opacity-80" />
             <div>
-              <h3 className="text-sm font-black uppercase tracking-wide text-white">No Cloud Broker Accounts Synced</h3>
-              <p className="text-xs text-zinc-400 max-w-lg mx-auto mt-1">
-                Configure your <strong className="text-zinc-200">{publicConfig.providerLabel}</strong> API key in the Admin Console (defaulting to{' '}
-                <span className="font-mono text-zinc-200">tickerall.com/dashboard/accounts</span>) and click <strong className="text-white">Sync Cloud Accounts</strong> to fetch your real demo or live accounts directly over HTTPS.
+              <h3 className="text-sm font-black uppercase tracking-wide text-[#0F172A] dark:text-white">No Cloud Broker Accounts Synced</h3>
+              <p className="text-xs text-slate-600 dark:text-zinc-400 max-w-lg mx-auto mt-1">
+                Configure your <strong className="text-[#0F172A] dark:text-zinc-200">{publicConfig.providerLabel}</strong> API key in the Admin Console (defaulting to{' '}
+                <span className="font-mono text-slate-800 dark:text-zinc-200">tickerall.com/dashboard/accounts</span>) and click <strong className="text-[#0F172A] dark:text-white">Sync Cloud Accounts</strong> to fetch your real demo or live accounts directly over HTTPS.
               </p>
             </div>
             <div className="flex items-center justify-center gap-2 pt-2 flex-wrap">
@@ -156,13 +156,13 @@ export const MetatraderView: React.FC = () => {
               </button>
               <button
                 onClick={() => setIsAddAccountModalOpen(true)}
-                className="px-4 py-2 rounded-xl bg-zinc-900 border border-white/10 text-zinc-200 text-xs font-semibold"
+                className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 text-slate-700 dark:text-zinc-200 text-xs font-semibold hover:bg-slate-200 dark:hover:bg-zinc-800"
               >
                 Link Account Manually
               </button>
               <button
                 onClick={() => setActiveTab('admin')}
-                className="px-4 py-2 rounded-xl bg-zinc-900 border border-white/10 hover:border-[var(--accent-color)] text-zinc-200 text-xs font-semibold"
+                className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 hover:border-[var(--accent-color)] text-slate-700 dark:text-zinc-200 text-xs font-semibold"
               >
                 Open Admin API Console
               </button>
@@ -180,7 +180,9 @@ export const MetatraderView: React.FC = () => {
                   key={acc.id}
                   onClick={() => setActiveAccount(acc)}
                   className={`cyber-panel rounded-2xl p-4 cursor-pointer transition-all relative ${
-                    isCurrent ? 'border-[var(--accent-color)] glow-accent-subtle ring-1 ring-[var(--accent-color)]/50' : 'hover:border-white/20'
+                    isCurrent
+                      ? 'border-[var(--accent-color)] glow-accent-subtle ring-1 ring-[var(--accent-color)]/50'
+                      : 'hover:border-slate-300 dark:hover:border-white/20'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2 mb-2">
@@ -188,19 +190,19 @@ export const MetatraderView: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`w-2 h-2 rounded-full ${
-                            isVerifiedOnline ? 'bg-emerald-400 animate-pulse' : isMismatch ? 'bg-red-500' : 'bg-zinc-600'
+                            isVerifiedOnline ? 'bg-emerald-500 dark:bg-emerald-400 animate-pulse' : isMismatch ? 'bg-red-500' : 'bg-slate-400 dark:bg-zinc-600'
                           }`}
                         />
-                        <h3 className="text-sm font-bold text-white tracking-tight">{acc.name}</h3>
+                        <h3 className="text-sm font-bold text-[#0F172A] dark:text-white tracking-tight">{acc.name}</h3>
                       </div>
-                      <span className="text-[11px] text-zinc-400 block mt-0.5">{acc.broker}</span>
+                      <span className="text-[11px] text-slate-500 dark:text-zinc-400 block mt-0.5">{acc.broker}</span>
                     </div>
 
                     <span
                       className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded ${
                         acc.accountType === 'LIVE'
-                          ? 'bg-red-500/20 text-red-400 border border-red-500/30'
-                          : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                          ? 'bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-400 border border-red-500/30'
+                          : 'bg-amber-500/15 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30'
                       }`}
                     >
                       {acc.accountType}
@@ -210,59 +212,59 @@ export const MetatraderView: React.FC = () => {
                   {/* Cloud Verification Badge */}
                   <div className="mb-2.5">
                     {isVerifiedOnline ? (
-                      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold uppercase text-emerald-400">
+                      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
                         <ShieldCheck className="w-3 h-3" /> Verified Cloud Data
                       </div>
                     ) : isMismatch ? (
-                      <div className="p-2 rounded-lg bg-red-950/40 border border-red-500/40 text-[10px] text-red-300 space-y-0.5">
-                        <div className="font-bold uppercase text-red-400 flex items-center gap-1">
+                      <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-[10px] text-red-800 dark:text-red-300 space-y-0.5">
+                        <div className="font-bold uppercase text-red-600 dark:text-red-400 flex items-center gap-1">
                           <AlertCircle className="w-3 h-3" /> Verification Error
                         </div>
                         <p>{acc.verificationError || 'Cloud API verification failed for this account.'}</p>
                       </div>
                     ) : (
-                      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-800 border border-white/10 text-[10px] font-semibold uppercase text-zinc-400">
-                        <Clock className="w-3 h-3 text-amber-400" /> Offline · Re-Sync Cloud API
+                      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-[10px] font-semibold uppercase text-slate-600 dark:text-zinc-400">
+                        <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" /> Offline · Re-Sync Cloud API
                       </div>
                     )}
                   </div>
 
-                  <div className="space-y-1 font-mono text-xs my-3 text-zinc-300">
+                  <div className="space-y-1 font-mono text-xs my-3 text-slate-700 dark:text-zinc-300">
                     <div className="flex justify-between">
-                      <span className="text-zinc-500 font-sans">Login ID:</span>
-                      <span className="text-white font-bold">{acc.login}</span>
+                      <span className="text-slate-500 dark:text-zinc-500 font-sans">Login ID:</span>
+                      <span className="text-[#0F172A] dark:text-white font-bold">{acc.login}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-zinc-500 font-sans">Server:</span>
-                      <span className="text-zinc-300 truncate max-w-[140px]">{acc.server}</span>
+                      <span className="text-slate-500 dark:text-zinc-500 font-sans">Server:</span>
+                      <span className="text-slate-700 dark:text-zinc-300 truncate max-w-[140px]">{acc.server}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-zinc-500 font-sans">Balance:</span>
-                      <span className="text-white font-bold">
+                      <span className="text-slate-500 dark:text-zinc-500 font-sans">Balance:</span>
+                      <span className="text-[#0F172A] dark:text-white font-bold">
                         {isVerifiedOnline ? `${acc.currency} ${acc.balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : 'Offline'}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-zinc-500 font-sans">Equity:</span>
-                      <span className="text-emerald-400 font-bold">
+                      <span className="text-slate-500 dark:text-zinc-500 font-sans">Equity:</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">
                         {isVerifiedOnline ? `${acc.currency} ${acc.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—'}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-zinc-500 font-sans">Leverage:</span>
-                      <span className="text-zinc-300">{isVerifiedOnline && acc.leverage ? `1:${acc.leverage}` : '—'}</span>
+                      <span className="text-slate-500 dark:text-zinc-500 font-sans">Leverage:</span>
+                      <span className="text-slate-700 dark:text-zinc-300">{isVerifiedOnline && acc.leverage ? `1:${acc.leverage}` : '—'}</span>
                     </div>
                   </div>
 
                   {/* Account Action Buttons */}
-                  <div className="pt-2.5 border-t border-white/5 flex items-center justify-between gap-1 text-[11px]">
+                  <div className="pt-2.5 border-t border-[#E2E8F0] dark:border-white/5 flex items-center justify-between gap-1 text-[11px]">
                     <button
                       onClick={e => {
                         e.stopPropagation();
                         handleTest(acc.id);
                       }}
                       disabled={testingId === acc.id}
-                      className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-medium disabled:opacity-50"
+                      className="px-2.5 py-1 rounded bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 font-medium disabled:opacity-50"
                     >
                       {testingId === acc.id ? 'Checking...' : 'Check Status'}
                     </button>
@@ -273,7 +275,7 @@ export const MetatraderView: React.FC = () => {
                           e.stopPropagation();
                           disconnectAccount(acc.id);
                         }}
-                        className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-red-950 text-zinc-300 hover:text-red-300 font-medium"
+                        className="px-2.5 py-1 rounded bg-slate-100 dark:bg-zinc-800 hover:bg-red-50 dark:hover:bg-red-950 text-slate-700 dark:text-zinc-300 hover:text-red-600 dark:hover:text-red-300 font-medium"
                       >
                         Disconnect
                       </button>
@@ -283,7 +285,7 @@ export const MetatraderView: React.FC = () => {
                           e.stopPropagation();
                           connectAccount(acc.id);
                         }}
-                        className="px-2.5 py-1 rounded bg-emerald-900/60 hover:bg-emerald-800 text-emerald-200 font-medium"
+                        className="px-2.5 py-1 rounded bg-emerald-600 dark:bg-emerald-900/60 hover:bg-emerald-500 dark:hover:bg-emerald-800 text-white dark:text-emerald-200 font-medium"
                       >
                         Sync API
                       </button>
@@ -302,7 +304,7 @@ export const MetatraderView: React.FC = () => {
                         </button>
                         <button
                           onClick={() => setConfirmDeleteAccountId(null)}
-                          className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+                          className="px-2 py-1 rounded bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300"
                         >
                           Cancel
                         </button>
@@ -313,7 +315,7 @@ export const MetatraderView: React.FC = () => {
                           e.stopPropagation();
                           setConfirmDeleteAccountId(acc.id);
                         }}
-                        className="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-white/5"
+                        className="p-1 rounded text-slate-500 dark:text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-white/5"
                         title="Delete Account"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -328,26 +330,26 @@ export const MetatraderView: React.FC = () => {
       </div>
 
       {/* Live Positions & Trade Execution Desk */}
-      <div className="cyber-panel rounded-3xl p-5 shadow-2xl">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/10 mb-4">
+      <div className="cyber-panel rounded-3xl p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E2E8F0] dark:border-white/10 mb-4">
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-lg font-black uppercase tracking-tight text-white">
+              <h2 className="text-lg font-black uppercase tracking-tight text-[#0F172A] dark:text-white">
                 Live Positions Monitor
               </h2>
-              <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-xs font-mono font-bold text-zinc-300">
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-xs font-mono font-bold text-slate-700 dark:text-zinc-300">
                 {positions.length} Open
               </span>
             </div>
-            <p className="text-xs text-zinc-400 mt-0.5">
+            <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
               Live trades fetched directly from {publicConfig.providerLabel}.
             </p>
           </div>
 
           <div className="flex items-center gap-3">
             <div className="text-right">
-              <span className="text-[10px] text-zinc-500 uppercase block font-semibold">Total Floating P&amp;L</span>
-              <span className={`text-base font-mono font-bold tabular-nums ${totalFloatingProfit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              <span className="text-[10px] text-slate-500 dark:text-zinc-500 uppercase block font-semibold">Total Floating P&amp;L</span>
+              <span className={`text-base font-mono font-bold tabular-nums ${totalFloatingProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
                 {totalFloatingProfit >= 0 ? '+' : ''}${totalFloatingProfit.toFixed(2)} USD
               </span>
             </div>
@@ -366,7 +368,7 @@ export const MetatraderView: React.FC = () => {
                   </button>
                   <button
                     onClick={() => setConfirmCloseAll(false)}
-                    className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold"
+                    className="px-2.5 py-2 rounded-xl bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 text-xs font-semibold"
                   >
                     Cancel
                   </button>
@@ -374,7 +376,7 @@ export const MetatraderView: React.FC = () => {
               ) : (
                 <button
                   onClick={() => setConfirmCloseAll(true)}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600/80 hover:bg-red-600 text-white font-bold text-xs uppercase tracking-wider glow-accent transition-all"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs uppercase tracking-wider glow-accent transition-all"
                 >
                   <XOctagon className="w-4 h-4" />
                   Close All
@@ -386,10 +388,10 @@ export const MetatraderView: React.FC = () => {
 
         {/* Positions Table */}
         {positions.length === 0 ? (
-          <div className="text-center py-12 text-zinc-500">
-            <Radio className="w-8 h-8 mx-auto mb-2 opacity-40 animate-pulse text-[var(--accent-color)]" />
-            <p className="text-sm font-semibold text-zinc-300">No active positions open</p>
-            <p className="text-xs text-zinc-500 mt-1">
+          <div className="text-center py-12 text-slate-500 dark:text-zinc-500">
+            <Radio className="w-8 h-8 mx-auto mb-2 opacity-50 animate-pulse text-[var(--accent-color)]" />
+            <p className="text-sm font-semibold text-slate-700 dark:text-zinc-300">No active positions open</p>
+            <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">
               Open positions reported by {publicConfig.providerLabel} appear here automatically.
             </p>
           </div>
@@ -397,7 +399,7 @@ export const MetatraderView: React.FC = () => {
           <div className="overflow-x-auto">
             <table className="w-full text-left font-mono text-xs">
               <thead>
-                <tr className="border-b border-white/10 text-zinc-400 uppercase font-sans text-[10px] tracking-wider">
+                <tr className="border-b border-[#E2E8F0] dark:border-white/10 text-slate-500 dark:text-zinc-400 uppercase font-sans text-[10px] tracking-wider">
                   <th className="py-2.5 px-2">Ticket / Robot</th>
                   <th className="py-2.5 px-2">Symbol</th>
                   <th className="py-2.5 px-2">Type / Lots</th>
@@ -408,36 +410,36 @@ export const MetatraderView: React.FC = () => {
                   <th className="py-2.5 px-2 text-right font-sans">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5">
+              <tbody className="divide-y divide-[#E2E8F0] dark:divide-white/5">
                 {positions.map(pos => {
                   const isBuy = pos.type === 'BUY';
                   const isProfitable = pos.profit >= 0;
 
                   return (
-                    <tr key={pos.ticket} className="hover:bg-white/5 transition-colors">
+                    <tr key={pos.ticket} className="hover:bg-slate-50 dark:hover:bg-white/5 transition-colors">
                       <td className="py-3 px-2">
-                        <span className="font-bold text-white block">#{pos.ticket}</span>
-                        <span className="text-[10px] text-zinc-500 font-sans uppercase">
+                        <span className="font-bold text-[#0F172A] dark:text-white block">#{pos.ticket}</span>
+                        <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-sans uppercase">
                           {pos.robotId.replace('_', ' ')}
                         </span>
                       </td>
                       <td className="py-3 px-2">
-                        <span className="font-bold text-white tracking-wide">{pos.symbol}</span>
+                        <span className="font-bold text-[#0F172A] dark:text-white tracking-wide">{pos.symbol}</span>
                       </td>
                       <td className="py-3 px-2">
-                        <span className={`inline-flex items-center gap-1 font-bold ${isBuy ? 'text-emerald-400' : 'text-red-400'}`}>
+                        <span className={`inline-flex items-center gap-1 font-bold ${isBuy ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
                           {isBuy ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
                           {pos.type}
                         </span>
-                        <span className="text-zinc-400 ml-1.5">{pos.lots} Lots</span>
+                        <span className="text-slate-600 dark:text-zinc-400 ml-1.5">{pos.lots} Lots</span>
                       </td>
-                      <td className="py-3 px-2 text-zinc-300">{pos.openPrice}</td>
-                      <td className="py-3 px-2 font-bold text-white">{pos.currentPrice}</td>
+                      <td className="py-3 px-2 text-slate-700 dark:text-zinc-300">{pos.openPrice}</td>
+                      <td className="py-3 px-2 font-bold text-[#0F172A] dark:text-white">{pos.currentPrice}</td>
                       <td className="py-3 px-2 text-[11px]">
-                        <div className="text-zinc-400">SL: <span className="text-red-400">{pos.sl || 'None'}</span></div>
-                        <div className="text-zinc-400">TP: <span className="text-emerald-400">{pos.tp || 'None'}</span></div>
+                        <div className="text-slate-500 dark:text-zinc-400">SL: <span className="text-red-600 dark:text-red-400">{pos.sl || 'None'}</span></div>
+                        <div className="text-slate-500 dark:text-zinc-400">TP: <span className="text-emerald-600 dark:text-emerald-400">{pos.tp || 'None'}</span></div>
                       </td>
-                      <td className={`py-3 px-2 text-right font-bold text-sm tabular-nums ${isProfitable ? 'text-emerald-400' : 'text-red-400'}`}>
+                      <td className={`py-3 px-2 text-right font-bold text-sm tabular-nums ${isProfitable ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
                         {isProfitable ? '+' : ''}${pos.profit.toFixed(2)}
                         <span className="text-[10px] block font-normal opacity-80">{pos.pips >= 0 ? '+' : ''}{pos.pips} pips</span>
                       </td>
@@ -445,7 +447,7 @@ export const MetatraderView: React.FC = () => {
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             onClick={() => setPositionToModify(pos)}
-                            className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+                            className="p-1.5 rounded-lg bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300"
                             title="Modify SL/TP"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
@@ -463,7 +465,7 @@ export const MetatraderView: React.FC = () => {
                               </button>
                               <button
                                 onClick={() => setConfirmCloseTicket(null)}
-                                className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs"
+                                className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 text-xs"
                               >
                                 Cancel
                               </button>
@@ -471,7 +473,7 @@ export const MetatraderView: React.FC = () => {
                           ) : (
                             <button
                               onClick={() => setConfirmCloseTicket(pos.ticket)}
-                              className="px-2 py-1 rounded-lg bg-red-950/60 hover:bg-red-900 border border-red-500/30 text-red-300 text-xs font-semibold"
+                              className="px-2 py-1 rounded-lg bg-red-50 dark:bg-red-950/60 hover:bg-red-100 dark:hover:bg-red-900 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-xs font-semibold"
                             >
                               Close
                             </button>

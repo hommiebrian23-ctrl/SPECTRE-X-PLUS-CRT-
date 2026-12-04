@@ -8,6 +8,7 @@ import type {
   RiskManagementSettings,
   RobotLogEntry,
   AccentTheme,
+  ThemeMode,
   ThemeSettings,
   RobotId,
   MarketSymbol,
@@ -62,6 +63,9 @@ interface TradingContextType {
   adminToken: string | null;
   setAdminToken: (token: string | null) => void;
 
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
+  toggleThemeMode: () => void;
   themeSettings: ThemeSettings;
   setAccentTheme: (theme: AccentTheme) => void;
   setThemeBrightness: (brightness: number) => void;
@@ -136,6 +140,14 @@ const TradingContext = createContext<TradingContextType | undefined>(undefined);
 
 export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [activeTab, setActiveTab] = useState<ActiveNavTab>('home');
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem('spectre_theme_mode');
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [accentTheme, setAccentThemeState] = useState<AccentTheme>('red');
   const [themeBrightness, setThemeBrightnessState] = useState<number>(1.0);
 
@@ -187,12 +199,29 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [positionToModify, setPositionToModify] = useState<Position | null>(null);
 
   const themeSettings: ThemeSettings = {
+    mode: themeMode,
     accent: accentTheme,
     brightness: themeBrightness,
     hex: THEME_CONFIGS[accentTheme].hex,
     rgb: THEME_CONFIGS[accentTheme].rgb,
     glow: THEME_CONFIGS[accentTheme].glow,
   };
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', themeMode === 'dark');
+    root.dataset.theme = themeMode;
+    root.style.colorScheme = themeMode;
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute('content', themeMode === 'dark' ? '#060709' : '#F8FAFC');
+    }
+    try {
+      localStorage.setItem('spectre_theme_mode', themeMode);
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }, [themeMode]);
 
   useEffect(() => {
     const config = THEME_CONFIGS[accentTheme];
@@ -330,6 +359,19 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     return () => clearInterval(interval);
   }, []);
+
+  const setThemeMode = (mode: ThemeMode) => {
+    setThemeModeState(mode);
+    showToast(`Switched to ${mode === 'dark' ? 'Dark' : 'Light'} Mode`);
+  };
+
+  const toggleThemeMode = () => {
+    setThemeModeState(prev => {
+      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
+      showToast(`Switched to ${next === 'dark' ? 'Dark' : 'Light'} Mode`);
+      return next;
+    });
+  };
 
   const setAccentTheme = (theme: AccentTheme) => {
     setAccentThemeState(theme);
@@ -694,6 +736,9 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         refreshPublicConfig,
         adminToken,
         setAdminToken,
+        themeMode,
+        setThemeMode,
+        toggleThemeMode,
         themeSettings,
         setAccentTheme,
         setThemeBrightness,

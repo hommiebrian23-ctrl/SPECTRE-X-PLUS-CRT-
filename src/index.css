@@ -6,50 +6,93 @@
   --accent-rgb: 242, 13, 22;
   --accent-glow: rgba(242, 13, 22, 0.45);
   --accent-brightness: 1;
+  --page-bg: #F8FAFC;
+  --page-text: #0F172A;
+  --panel-bg: #FFFFFF;
+  --panel-border: #E2E8F0;
+  --panel-shadow: 0 8px 24px -6px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+  --scrollbar-track: #F1F5F9;
+  --grid-line: rgba(15, 23, 42, 0.045);
+}
+
+html.dark {
+  --page-bg: #060709;
+  --page-text: #f1f5f9;
+  --panel-bg: rgba(14, 16, 22, 0.85);
+  --panel-border: rgba(255, 255, 255, 0.08);
+  --panel-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.55);
+  --scrollbar-track: #080a0f;
+  --grid-line: rgba(255, 255, 255, 0.03);
 }
 
 body {
   margin: 0;
   padding: 0;
-  background-color: #060709;
-  color: #f1f5f9;
+  background-color: var(--page-bg);
+  color: var(--page-text);
   font-family: 'Outfit', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
+  transition: background-color 200ms ease, color 200ms ease;
 }
 
-/* Custom glowing effects */
+/* Custom glowing effects — crisp elevation in Light Mode, luminous neon in Dark Mode */
 .glow-accent {
+  box-shadow: 0 6px 18px -4px rgba(var(--accent-rgb), 0.32);
+}
+
+html.dark .glow-accent {
   box-shadow: 0 0 calc(20px * var(--accent-brightness)) var(--accent-glow);
 }
 
 .glow-accent-subtle {
+  box-shadow: 0 4px 12px -4px rgba(var(--accent-rgb), 0.22);
+}
+
+html.dark .glow-accent-subtle {
   box-shadow: 0 0 calc(10px * var(--accent-brightness)) var(--accent-glow);
 }
 
 .glow-border {
   border-color: var(--accent-color);
+  box-shadow: 0 6px 18px -4px rgba(var(--accent-rgb), 0.24);
+}
+
+html.dark .glow-border {
+  border-color: var(--accent-color);
   box-shadow: 0 0 calc(12px * var(--accent-brightness)) var(--accent-glow);
 }
 
 .glow-text {
+  text-shadow: none;
+}
+
+html.dark .glow-text {
   text-shadow: 0 0 calc(12px * var(--accent-brightness)) var(--accent-glow);
 }
 
-/* Glass cyber panel */
+/* Elevated card panels */
 .cyber-panel {
-  background: rgba(14, 16, 22, 0.85);
+  background: var(--panel-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--panel-border);
+  box-shadow: var(--panel-shadow);
 }
 
 .cyber-panel-accent {
-  background: rgba(18, 20, 28, 0.9);
+  background: #FFFFFF;
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(var(--accent-rgb), 0.35);
+  box-shadow: 0 8px 24px -6px rgba(var(--accent-rgb), 0.14);
+}
+
+html.dark .cyber-panel-accent {
+  background: rgba(18, 20, 28, 0.9);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.6);
 }
 
 /* Custom scrollbars */
@@ -59,24 +102,24 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: #080a0f;
+  background: var(--scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(var(--accent-rgb), 0.4);
+  background: rgba(var(--accent-rgb), 0.45);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(var(--accent-rgb), 0.8);
+  background: rgba(var(--accent-rgb), 0.85);
 }
 
-/* Radial cyberpunk backdrop grids */
+/* Subtle architectural backdrop grid */
 .cyber-grid {
   background-size: 32px 32px;
-  background-image: 
-    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
 }
 
 /* Pulse animation for trading signals */

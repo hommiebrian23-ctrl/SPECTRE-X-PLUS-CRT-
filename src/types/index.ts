@@ -17,9 +17,12 @@ export interface UserProfile {
   liveTradingAuthorized: boolean;
 }
 
+export type ThemeMode = 'dark' | 'light';
+
 export type AccentTheme = 'red' | 'orange' | 'cyan' | 'purple' | 'green' | 'gold';
 
 export interface ThemeSettings {
+  mode: ThemeMode;
   accent: AccentTheme;
   brightness: number; // 0.5 to 1.5
   hex: string;

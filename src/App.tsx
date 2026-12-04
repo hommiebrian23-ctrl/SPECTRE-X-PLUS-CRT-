@@ -29,7 +29,7 @@ const AppContent: React.FC = () => {
   const { activeTab, toastMessage } = useTrading();
 
   return (
-    <div className="min-h-screen bg-[#060709] text-white flex flex-col font-sans selection:bg-[var(--accent-color)] selection:text-white cyber-grid relative">
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#060709] text-[#0F172A] dark:text-white flex flex-col font-sans selection:bg-[var(--accent-color)] selection:text-white cyber-grid relative transition-colors duration-200">
       {/* Global Top Bar */}
       <TopBar />
 
@@ -60,7 +60,7 @@ const AppContent: React.FC = () => {
       {/* Global Toast Alert */}
       {toastMessage && (
         <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-all duration-300">
-          <div className="px-4 py-2 rounded-full bg-black/90 border border-[var(--accent-color)] text-white text-xs font-semibold glow-accent shadow-2xl flex items-center gap-2">
+          <div className="px-4 py-2 rounded-full bg-white/95 dark:bg-black/90 border border-[var(--accent-color)] text-[#0F172A] dark:text-white text-xs font-semibold glow-accent shadow-2xl flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-[var(--accent-color)] animate-ping" />
             <span>{toastMessage}</span>
           </div>
@@ -88,10 +88,10 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, Er
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#060709] text-white flex items-center justify-center p-6">
+        <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#060709] text-[#0F172A] dark:text-white flex items-center justify-center p-6">
           <div className="cyber-panel rounded-3xl p-6 max-w-md w-full text-center space-y-4 border-red-500/40">
-            <h1 className="text-lg font-black uppercase text-red-400">Terminal Recovery Mode</h1>
-            <p className="text-xs text-zinc-400">{this.state.errorMessage}</p>
+            <h1 className="text-lg font-black uppercase text-red-600 dark:text-red-400">Terminal Recovery Mode</h1>
+            <p className="text-xs text-slate-600 dark:text-zinc-400">{this.state.errorMessage}</p>
             <button
               onClick={() => this.setState({ hasError: false, errorMessage: '' })}
               className="px-5 py-2 rounded-xl bg-[#F20D16] text-white text-xs font-bold uppercase"
