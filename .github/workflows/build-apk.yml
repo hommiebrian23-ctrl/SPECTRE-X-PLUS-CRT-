@@ -97,8 +97,16 @@ jobs:
             -dname "CN=SPECTRE AI, OU=Trading, O=SPECTRE, L=London, ST=LDN, C=GB"
 
           bubblewrap update --skipVersionUpgrade --manifest=./twa-manifest.json
-          BUBBLEWRAP_KEYSTORE_PASSWORD="${KEYSTORE_PASSWORD}" BUBBLEWRAP_KEY_PASSWORD="${KEYSTORE_PASSWORD}" bubblewrap build --skipPwaValidation
-          cp app-release-signed.apk ../spectre-ai-trading.apk
+          chmod +x ./gradlew
+          ./gradlew assembleRelease
+          $ANDROID_HOME/build-tools/34.0.0/zipalign -v -p 4 app/build/outputs/apk/release/app-release-unsigned.apk app-release-aligned.apk
+          $ANDROID_HOME/build-tools/34.0.0/apksigner sign \
+            --ks ./android.keystore \
+            --ks-key-alias spectre \
+            --ks-pass "pass:${KEYSTORE_PASSWORD}" \
+            --key-pass "pass:${KEYSTORE_PASSWORD}" \
+            --out ../spectre-ai-trading.apk \
+            app-release-aligned.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
