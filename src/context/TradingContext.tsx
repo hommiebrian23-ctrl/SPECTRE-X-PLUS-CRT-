@@ -13,6 +13,7 @@ import type {
   RobotId,
   MarketSymbol,
   PublicAppConfig,
+  MTPlatform,
 } from '../types/index.ts';
 
 export const THEME_CONFIGS: Record<AccentTheme, { hex: string; rgb: string; glow: string; name: string }> = {
@@ -43,14 +44,14 @@ const DEFAULT_PUBLIC_CONFIG: PublicAppConfig = {
   providerLabel: 'TickerAll Cloud API',
   dashboardUrl: 'https://tickerall.com/dashboard/accounts',
   hasApiKey: false,
-  demoOnlyTesting: true,
+  demoOnlyTesting: false,
   lastSyncStatus: 'idle',
   mobileRelease: {
     apkDownloadUrl: '',
     githubRepoUrl: '',
     apkVersion: '1.0.0',
     apkPopupEnabled: true,
-    releaseNotes: 'Direct Android APK install with TickerAll / MetaApi cloud broker engine — zero PC bridge required.',
+    releaseNotes: 'Direct Android APK install with TickerAll Cloud API for MT4/MT5 broker accounts — zero PC bridge required.',
   },
 };
 
@@ -77,11 +78,23 @@ interface TradingContextType {
   accounts: MT5Account[];
   activeAccount: MT5Account | null;
   setActiveAccount: (account: MT5Account) => void;
-  addAccount: (data: Partial<MT5Account> & { password?: string; externalAccountId?: string }) => Promise<boolean>;
+  addAccount: (data: {
+    platform: MTPlatform;
+    broker?: string;
+    name?: string;
+    login: string;
+    password: string;
+    server: string;
+  }) => Promise<{ ok: boolean; error?: string; errorCode?: string; status?: number; account?: MT5Account }>;
   syncProviderAccounts: () => Promise<{ success: boolean; message: string }>;
   deleteAccount: (id: string) => Promise<boolean>;
   testAccountConnection: (id: string) => Promise<{ success: boolean; pingMs: number; message: string }>;
-  connectAccount: (id: string) => Promise<void>;
+  connectAccount: (id: string, password?: string) => Promise<{
+    ok: boolean;
+    requiresPassword?: boolean;
+    error?: string;
+    errorCode?: string;
+  }>;
   disconnectAccount: (id: string) => Promise<void>;
 
   robots: TradingRobot[];
@@ -425,30 +438,55 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
   };
 
-  const addAccount = async (
-    data: Partial<MT5Account> & { password?: string; externalAccountId?: string }
-  ): Promise<boolean> => {
+  const addAccount = async (data: {
+    platform: MTPlatform;
+    broker?: string;
+    name?: string;
+    login: string;
+    password: string;
+    server: string;
+  }): Promise<{ ok: boolean; error?: string; errorCode?: string; status?: number; account?: MT5Account }> => {
     try {
       const res = await fetch('/api/mt5/accounts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (res.ok && d.success && d.account) {
         setAccounts(prev => {
-          const filtered = prev.filter(a => a.id !== d.account.id);
+          const filtered = prev.filter(a => a.id !== d.account.id && a.externalAccountId !== d.account.externalAccountId);
           return [...filtered, d.account];
         });
         setActiveAccount(d.account);
-        showToast(`Verified & connected #${d.account.login} via ${publicConfig.providerLabel}`);
-        return true;
+        if (Array.isArray(d.positions)) {
+          setPositions(prev => [
+            ...prev.filter(p => p.accountId !== d.account.id),
+            ...d.positions,
+          ]);
+        }
+        if (d.account.terminalOnline && d.account.brokerVerified) {
+          setStartError(null);
+        }
+        showToast(
+          d.message ||
+            `Connected ${d.account.accountType} #${d.account.login} (${d.account.server}) — Balance: ${d.account.currency} ${Number(d.account.balance || 0).toFixed(2)}`
+        );
+        refreshAllData();
+        return { ok: true, account: d.account };
       }
-      showToast(d.error || 'Failed to connect cloud broker account');
-      return false;
+      const errMsg = d.error || d.message || `TickerAll API request failed (HTTP ${res.status}).`;
+      showToast(errMsg);
+      return {
+        ok: false,
+        error: errMsg,
+        errorCode: d.errorCode,
+        status: d.upstreamStatus || res.status,
+      };
     } catch {
-      showToast('Failed to connect cloud broker account');
-      return false;
+      const errMsg = 'Network error: Unable to reach the backend server for TickerAll session login.';
+      showToast(errMsg);
+      return { ok: false, error: errMsg, errorCode: 'NETWORK_ERROR', status: 0 };
     }
   };
 
@@ -483,14 +521,40 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
   };
 
-  const connectAccount = async (id: string) => {
+  const connectAccount = async (
+    id: string,
+    password?: string
+  ): Promise<{ ok: boolean; requiresPassword?: boolean; error?: string; errorCode?: string }> => {
     try {
-      const res = await fetch(`/api/mt5/accounts/${id}/connect`, { method: 'POST' });
-      const d = await res.json();
-      showToast(d.message || (d.success ? 'Cloud account synced' : 'Account offline'));
+      const res = await fetch(`/api/mt5/accounts/${id}/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(password ? { password } : {}),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.success && d.account) {
+        setAccounts(prev => prev.map(a => (a.id === d.account.id ? d.account : a)));
+        setActiveAccount(d.account);
+        if (Array.isArray(d.positions)) {
+          setPositions(prev => [...prev.filter(p => p.accountId !== d.account.id), ...d.positions]);
+        }
+        showToast(d.message || `Synced #${d.account.login} via ${publicConfig.providerLabel}`);
+        refreshAllData();
+        return { ok: true };
+      }
+      const errMsg = d.error || d.message || `Failed to connect account (HTTP ${res.status})`;
+      showToast(errMsg);
       refreshAllData();
+      return {
+        ok: false,
+        requiresPassword: Boolean(d.requiresPassword),
+        error: errMsg,
+        errorCode: d.errorCode,
+      };
     } catch {
-      showToast('Error syncing cloud account');
+      const errMsg = 'Network error syncing TickerAll account';
+      showToast(errMsg);
+      return { ok: false, error: errMsg, errorCode: 'NETWORK_ERROR' };
     }
   };
 

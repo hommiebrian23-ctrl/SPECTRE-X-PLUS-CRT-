@@ -30,14 +30,15 @@ export interface ThemeSettings {
   glow: string;
 }
 
-export type BrokerApiProvider = 'tickerall' | 'metaapi' | 'custom';
+export type BrokerApiProvider = 'tickerall';
+export type MTPlatform = 'mt5' | 'mt4';
+export type TerminalType = 'MOBILE' | 'WEB' | 'CLIENT';
 
 export interface BrokerApiConfig {
   provider: BrokerApiProvider;
   providerLabel: string;
   dashboardUrl: string;
   baseUrl: string;
-  clientApiUrl?: string;
   accountsEndpoint: string;
   sessionsEndpoint: string;
   positionsEndpoint: string;
@@ -45,6 +46,7 @@ export interface BrokerApiConfig {
   authHeaderName: string;
   authPrefix: string;
   hasApiKey: boolean;
+  hasEnvApiKey?: boolean;
   maskedApiKey?: string;
   demoOnlyTesting: boolean;
   lastSyncAt?: string;
@@ -79,6 +81,10 @@ export interface MT5Account {
   id: string;
   externalAccountId?: string;
   provider?: BrokerApiProvider;
+  platform?: MTPlatform;
+  isDemo?: boolean;
+  rawStatus?: string;
+  hot?: boolean;
   name: string;
   broker: string;
   login: string;

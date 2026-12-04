@@ -1,45 +1,27 @@
 import dns from 'dns/promises';
 import net from 'net';
-import type { BrokerApiConfig, BrokerApiProvider, MT5Account, Position, RobotId } from '../types/index.ts';
+import type {
+  BrokerApiConfig,
+  BrokerApiProvider,
+  MT5Account,
+  MTPlatform,
+  Position,
+  RobotId,
+  TerminalType,
+} from '../types/index.ts';
+
+export const TICKERALL_BASE_URL = 'https://api.tickerall.com';
+export const TICKERALL_DASHBOARD_URL = 'https://tickerall.com/dashboard/accounts';
 
 export const PROVIDER_PRESETS: Record<
   BrokerApiProvider,
-  Omit<BrokerApiConfig, 'hasApiKey' | 'maskedApiKey' | 'lastSyncAt' | 'lastSyncStatus' | 'lastSyncMessage'>
+  Omit<BrokerApiConfig, 'hasApiKey' | 'hasEnvApiKey' | 'maskedApiKey' | 'lastSyncAt' | 'lastSyncStatus' | 'lastSyncMessage'>
 > = {
   tickerall: {
     provider: 'tickerall',
     providerLabel: 'TickerAll Cloud API',
-    dashboardUrl: 'https://tickerall.com/dashboard/accounts',
-    baseUrl: 'https://api.tickerall.com',
-    clientApiUrl: '',
-    accountsEndpoint: '/v1/accounts',
-    sessionsEndpoint: '/v1/sessions',
-    positionsEndpoint: '/v1/accounts/{accountId}/positions',
-    ordersEndpoint: '/v1/accounts/{accountId}/orders',
-    authHeaderName: 'Authorization',
-    authPrefix: 'Bearer ',
-    demoOnlyTesting: true,
-  },
-  metaapi: {
-    provider: 'metaapi',
-    providerLabel: 'MetaApi Cloud',
-    dashboardUrl: 'https://app.metaapi.cloud/accounts',
-    baseUrl: 'https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai',
-    clientApiUrl: 'https://mt-client-api-v1.london.agiliumtrade.ai',
-    accountsEndpoint: '/users/current/accounts',
-    sessionsEndpoint: '/users/current/accounts',
-    positionsEndpoint: '/users/current/accounts/{accountId}/positions',
-    ordersEndpoint: '/users/current/accounts/{accountId}/trade',
-    authHeaderName: 'auth-token',
-    authPrefix: '',
-    demoOnlyTesting: false,
-  },
-  custom: {
-    provider: 'custom',
-    providerLabel: 'Custom Broker API',
-    dashboardUrl: 'https://tickerall.com/dashboard/accounts',
-    baseUrl: 'https://api.tickerall.com',
-    clientApiUrl: '',
+    dashboardUrl: TICKERALL_DASHBOARD_URL,
+    baseUrl: TICKERALL_BASE_URL,
     accountsEndpoint: '/v1/accounts',
     sessionsEndpoint: '/v1/sessions',
     positionsEndpoint: '/v1/accounts/{accountId}/positions',
@@ -56,21 +38,26 @@ function isPrivateOrBlockedIPv4(ip: string): boolean {
     return true;
   }
   const [a, b] = parts;
-  if (a === 0 || a === 10 || a === 127) return true; // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8
-  if (a === 169 && b === 254) return true; // Link-local / cloud metadata 169.254.0.0/16
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
-  if (a >= 224) return true; // Multicast & reserved
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
   return false;
 }
 
 function isPrivateOrBlockedIPv6(ip: string): boolean {
   const normalized = ip.toLowerCase();
   if (normalized === '::1' || normalized === '::') return true;
-  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // Unique local fc00::/7
-  if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) {
-    return true; // Link-local fe80::/10
+  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+  if (
+    normalized.startsWith('fe8') ||
+    normalized.startsWith('fe9') ||
+    normalized.startsWith('fea') ||
+    normalized.startsWith('feb')
+  ) {
+    return true;
   }
   if (normalized.startsWith('::ffff:')) {
     const mappedV4 = normalized.slice(7);
@@ -101,7 +88,7 @@ export async function assertSafeOutboundHttpsUrl(rawUrl: string): Promise<URL> {
   }
 
   if (parsed.username || parsed.password) {
-    throw new Error('Embedded URL credentials are not allowed; use the API Key field instead.');
+    throw new Error('Embedded URL credentials are not allowed; use TICKERALL_API_KEY instead.');
   }
 
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
@@ -128,7 +115,7 @@ export async function assertSafeOutboundHttpsUrl(rawUrl: string): Promise<URL> {
   try {
     addresses = await dns.lookup(host, { all: true });
   } catch {
-    throw new Error(`Could not resolve broker API host "${host}". Check the URL or network connectivity.`);
+    throw new Error(`Could not resolve TickerAll API host "${host}". Check network connectivity.`);
   }
 
   if (!addresses || addresses.length === 0) {
@@ -165,16 +152,8 @@ export function validateSafeExternalOrRelativeUrl(rawUrl: string, allowRelative 
   return parsed.toString();
 }
 
-function sanitizeHeaderName(name: string): string {
-  const cleaned = String(name || 'Authorization').trim();
-  if (!/^[A-Za-z0-9-]+$/.test(cleaned)) {
-    throw new Error('Invalid HTTP authentication header name.');
-  }
-  return cleaned;
-}
-
 function buildEndpointUrl(baseUrl: string, endpointTemplate: string, replacements?: Record<string, string>): string {
-  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const cleanBase = (baseUrl || TICKERALL_BASE_URL).replace(/\/+$/, '');
   let pathPart = (endpointTemplate || '').trim();
   if (replacements) {
     for (const [k, v] of Object.entries(replacements)) {
@@ -190,14 +169,91 @@ function buildEndpointUrl(baseUrl: string, endpointTemplate: string, replacement
   return `${cleanBase}${pathPart}`;
 }
 
-export async function secureProviderFetch(
+export interface TickerAllErrorInfo {
+  status: number;
+  code: string;
+  message: string;
+  formatted: string;
+}
+
+/**
+ * Parses actual TickerAll HTTP status, error code, message, and field validation issues.
+ * Never swallows useful upstream details or echoes secrets.
+ */
+export function parseTickerAllError(status: number, data: any, rawText: string): TickerAllErrorInfo {
+  let code = '';
+  let message = '';
+  const extraDetails: string[] = [];
+
+  if (data && typeof data === 'object') {
+    if (typeof data.code === 'string' && data.code.trim()) {
+      code = data.code.trim();
+    } else if (typeof data.error === 'string' && data.error.trim()) {
+      code = data.error.trim();
+    } else if (data.error && typeof data.error === 'object' && typeof data.error.code === 'string') {
+      code = data.error.code.trim();
+    }
+
+    if (typeof data.message === 'string' && data.message.trim()) {
+      message = data.message.trim();
+    } else if (data.error && typeof data.error === 'object' && typeof data.error.message === 'string') {
+      message = data.error.message.trim();
+    } else if (typeof data.detail === 'string' && data.detail.trim()) {
+      message = data.detail.trim();
+    } else if (typeof data.reason === 'string' && data.reason.trim()) {
+      message = data.reason.trim();
+    }
+
+    const detailArrays = [data.details, data.errors, data.issues, data.validationErrors];
+    for (const arr of detailArrays) {
+      if (Array.isArray(arr)) {
+        for (const item of arr.slice(0, 4)) {
+          if (typeof item === 'string') {
+            extraDetails.push(item);
+          } else if (item && typeof item === 'object') {
+            const pathStr = Array.isArray(item.path)
+              ? item.path.join('.')
+              : typeof item.field === 'string'
+                ? item.field
+                : typeof item.path === 'string'
+                  ? item.path
+                  : '';
+            const msgStr = String(item.message || item.msg || item.error || '').trim();
+            if (pathStr && msgStr) extraDetails.push(`${pathStr}: ${msgStr}`);
+            else if (msgStr) extraDetails.push(msgStr);
+          }
+        }
+      }
+    }
+  }
+
+  if (!message) {
+    const cleanRaw = String(rawText || '').trim().replace(/\s+/g, ' ').slice(0, 260);
+    message = cleanRaw || `HTTP ${status}`;
+  }
+
+  if (extraDetails.length > 0) {
+    const suffix = extraDetails.join('; ');
+    if (!message.includes(suffix)) {
+      message = `${message} (${suffix})`;
+    }
+  }
+
+  const codeTag = code ? ` · ${code}` : '';
+  return {
+    status,
+    code,
+    message,
+    formatted: `TickerAll API Error (HTTP ${status}${codeTag}): ${message}`,
+  };
+}
+
+export async function tickerAllFetch(
   targetUrl: string,
-  config: BrokerApiConfig,
   apiKey: string,
   options: { method?: string; body?: unknown; timeoutMs?: number } = {}
 ): Promise<{ ok: boolean; status: number; data: any; rawText: string; latencyMs: number }> {
   const parsedUrl = await assertSafeOutboundHttpsUrl(targetUrl);
-  const headerName = sanitizeHeaderName(config.authHeaderName);
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -205,11 +261,12 @@ export async function secureProviderFetch(
   };
 
   if (apiKey) {
-    headers[headerName] = `${config.authPrefix || ''}${apiKey}`;
+    headers.Authorization = `Bearer ${apiKey}`;
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 10000);
+  const timeoutMs = options.timeoutMs ?? 25000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
 
   try {
@@ -226,14 +283,14 @@ export async function secureProviderFetch(
     try {
       data = rawText ? JSON.parse(rawText) : null;
     } catch {
-      data = { raw: rawText.slice(0, 400) };
+      data = rawText ? { raw: rawText.slice(0, 400) } : null;
     }
     return { ok: res.ok, status: res.status, data, rawText, latencyMs };
   } catch (err: any) {
     if (err?.name === 'AbortError') {
-      throw new Error(`Broker API request timed out after ${(options.timeoutMs ?? 10000) / 1000}s.`);
+      throw new Error(`TickerAll API request timed out after ${Math.round(timeoutMs / 1000)}s.`);
     }
-    throw new Error(err?.message || 'Failed to connect to broker API endpoint.');
+    throw new Error(err?.message || 'Failed to reach https://api.tickerall.com.');
   } finally {
     clearTimeout(timer);
   }
@@ -254,121 +311,402 @@ function extractArrayFromPayload(payload: any, keys: string[]): any[] {
   return [];
 }
 
-function inferAccountType(raw: any): 'DEMO' | 'LIVE' {
-  const modeStr = String(
-    raw.accountType ?? raw.account_type ?? raw.type ?? raw.environment ?? raw.tradeMode ?? ''
-  ).toUpperCase();
-  if (modeStr.includes('LIVE') || modeStr.includes('REAL')) return 'LIVE';
-  if (modeStr.includes('DEMO') || modeStr.includes('PAPER') || modeStr.includes('PRACTICE')) return 'DEMO';
-  if (raw.isDemo === true || raw.demo === true) return 'DEMO';
-  if (raw.isDemo === false || raw.demo === false) return 'LIVE';
-  const serverStr = String(raw.server || raw.brokerServer || '').toLowerCase();
-  if (serverStr.includes('demo') || serverStr.includes('trial') || serverStr.includes('practice')) return 'DEMO';
-  return 'DEMO';
+function toFiniteNumber(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
 }
 
-function normalizeProviderAccount(
-  raw: any,
-  provider: BrokerApiProvider,
-  latencyMs: number
-): MT5Account | null {
+function inferPlatform(rawBroker: unknown, fallback: MTPlatform = 'mt5'): MTPlatform {
+  const s = String(rawBroker || '').trim().toLowerCase();
+  if (s === 'mt4' || s.includes('mt4') || s.includes('metatrader 4')) return 'mt4';
+  if (s === 'mt5' || s.includes('mt5') || s.includes('metatrader 5')) return 'mt5';
+  return fallback;
+}
+
+function deriveBrokerDisplayName(server: string, platform: MTPlatform, explicitLabel?: string, company?: string): string {
+  if (company && company.trim() && company.trim().toLowerCase() !== 'mt5' && company.trim().toLowerCase() !== 'mt4') {
+    return company.trim();
+  }
+  if (
+    explicitLabel &&
+    explicitLabel.trim() &&
+    explicitLabel.trim().toLowerCase() !== 'mt5' &&
+    explicitLabel.trim().toLowerCase() !== 'mt4'
+  ) {
+    return explicitLabel.trim();
+  }
+  const cleanServer = String(server || '').trim();
+  if (cleanServer) {
+    const prefix = cleanServer.split(/[-_.\s]/)[0];
+    if (prefix && prefix.length >= 2) {
+      return `${prefix} (${platform.toUpperCase()})`;
+    }
+  }
+  return `MetaTrader ${platform === 'mt4' ? '4' : '5'}`;
+}
+
+export interface AccountNormalizationHints {
+  accountId?: string;
+  login?: string;
+  server?: string;
+  platform?: MTPlatform;
+  brokerLabel?: string;
+  name?: string;
+  isDemo?: boolean;
+  sessionStatus?: string;
+}
+
+/**
+ * Normalizes a real TickerAll account response (from GET /v1/accounts or GET /v1/accounts/{accountId}
+ * or POST /v1/sessions) into our dashboard MT5Account model without simulating any financial fields.
+ */
+export function normalizeTickerAllAccount(
+  rawInput: any,
+  latencyMs: number,
+  hints: AccountNormalizationHints = {}
+): { account: MT5Account; embeddedPositions: Position[] } | null {
+  const raw =
+    rawInput && typeof rawInput === 'object'
+      ? rawInput.data && typeof rawInput.data === 'object' && !Array.isArray(rawInput.data)
+        ? rawInput.data
+        : rawInput
+      : null;
+
   if (!raw || typeof raw !== 'object') return null;
-  const externalId = String(raw.accountId ?? raw.account_id ?? raw._id ?? raw.id ?? '').trim();
-  const login = String(raw.login ?? raw.accountNumber ?? raw.account_number ?? externalId).trim();
-  if (!login) return null;
 
-  const broker = String(raw.broker ?? raw.company ?? raw.brokerName ?? raw.platform ?? provider.toUpperCase()).trim();
-  const server = String(raw.server ?? raw.brokerServer ?? raw.serverName ?? `${provider}-cloud`).trim();
-  const accountType = inferAccountType(raw);
-  const balance = Number(raw.balance ?? raw.accountBalance ?? raw.summary?.balance ?? 0);
-  const equity = Number(raw.equity ?? raw.accountEquity ?? raw.summary?.equity ?? balance);
-  const margin = Number(raw.margin ?? raw.summary?.margin ?? 0);
-  const freeMargin = Number(raw.freeMargin ?? raw.free_margin ?? raw.summary?.freeMargin ?? Math.max(0, equity - margin));
-  const profit = Number(raw.profit ?? raw.floatingProfit ?? raw.unrealizedPnl ?? Number((equity - balance).toFixed(2)));
-  const leverage = Number(raw.leverage ?? 100);
-  const currency = String(raw.currency ?? 'USD').toUpperCase();
+  const accountObj = raw.account && typeof raw.account === 'object' ? raw.account : null;
+  const marginObj = raw.margin && typeof raw.margin === 'object' ? raw.margin : null;
+  const summaryObj = raw.summary && typeof raw.summary === 'object' ? raw.summary : null;
 
-  const rawState = String(raw.connectionStatus ?? raw.connection_status ?? raw.state ?? raw.status ?? '').toLowerCase();
-  const explicitlyOffline = rawState.includes('disconnect') || rawState.includes('offline') || rawState.includes('error') || rawState.includes('undeploy');
-  const hasValidNumbers = Number.isFinite(balance) && balance >= 0 && Number.isFinite(equity) && equity >= 0;
-  const isVerifiedOnline = hasValidNumbers && !explicitlyOffline;
+  const accountId = String(
+    raw.accountId ?? raw.account_id ?? raw.id ?? accountObj?.accountId ?? accountObj?.id ?? hints.accountId ?? ''
+  ).trim();
 
-  return {
-    id: `cloud-${provider}-${externalId || login}`,
-    externalAccountId: externalId || login,
-    provider,
-    name: String(raw.name || raw.label || `${broker} #${login}`),
-    broker,
-    login,
-    server,
+  // TickerAll uses integer `account` for the MT5 login number (never confuse accountId with login)
+  const rawLoginCandidate =
+    (typeof raw.account === 'number' || typeof raw.account === 'string' ? raw.account : undefined) ??
+    raw.login ??
+    accountObj?.account ??
+    accountObj?.login ??
+    hints.login;
+
+  const login = rawLoginCandidate !== undefined && rawLoginCandidate !== null ? String(rawLoginCandidate).trim() : '';
+
+  if (!accountId && !login) return null;
+
+  const platform = inferPlatform(raw.broker ?? accountObj?.broker ?? hints.platform, hints.platform || 'mt5');
+  const server = String(raw.server ?? accountObj?.server ?? hints.server ?? '').trim();
+  const brokerCompany = String(raw.company ?? accountObj?.company ?? '').trim();
+  const brokerDisplay = deriveBrokerDisplayName(server, platform, hints.brokerLabel, brokerCompany);
+
+  let isDemo: boolean;
+  if (typeof raw.isDemo === 'boolean') {
+    isDemo = raw.isDemo;
+  } else if (typeof raw.is_demo === 'boolean') {
+    isDemo = raw.is_demo;
+  } else if (typeof accountObj?.isDemo === 'boolean') {
+    isDemo = accountObj.isDemo;
+  } else if (typeof hints.isDemo === 'boolean') {
+    isDemo = hints.isDemo;
+  } else {
+    const typeHint = String(raw.accountType ?? raw.type ?? '').toUpperCase();
+    if (typeHint.includes('LIVE') || typeHint.includes('REAL')) {
+      isDemo = false;
+    } else if (typeHint.includes('DEMO') || typeHint.includes('TRIAL')) {
+      isDemo = true;
+    } else {
+      isDemo = /demo|trial|practice/i.test(server);
+    }
+  }
+
+  const accountType: 'DEMO' | 'LIVE' = isDemo ? 'DEMO' : 'LIVE';
+
+  // Read real financials strictly from TickerAll response (flat or nested margin/account objects)
+  const balanceVal =
+    toFiniteNumber(raw.balance) ??
+    toFiniteNumber(marginObj?.balance) ??
+    toFiniteNumber(accountObj?.balance) ??
+    toFiniteNumber(summaryObj?.balance);
+
+  const equityVal =
+    toFiniteNumber(raw.equity) ??
+    toFiniteNumber(marginObj?.equity) ??
+    toFiniteNumber(accountObj?.equity) ??
+    toFiniteNumber(summaryObj?.equity);
+
+  const marginVal =
+    (typeof raw.margin === 'number' || typeof raw.margin === 'string' ? toFiniteNumber(raw.margin) : null) ??
+    toFiniteNumber(marginObj?.margin) ??
+    toFiniteNumber(marginObj?.usedMargin) ??
+    toFiniteNumber(accountObj?.margin) ??
+    toFiniteNumber(summaryObj?.margin);
+
+  const freeMarginVal =
+    toFiniteNumber(raw.freeMargin) ??
+    toFiniteNumber(raw.free_margin) ??
+    toFiniteNumber(marginObj?.freeMargin) ??
+    toFiniteNumber(marginObj?.free_margin) ??
+    toFiniteNumber(accountObj?.freeMargin) ??
+    toFiniteNumber(summaryObj?.freeMargin) ??
+    (equityVal !== null && marginVal !== null ? Number((equityVal - marginVal).toFixed(2)) : null);
+
+  const marginLevelVal =
+    toFiniteNumber(raw.marginLevel) ??
+    toFiniteNumber(raw.margin_level) ??
+    toFiniteNumber(marginObj?.marginLevel) ??
+    toFiniteNumber(accountObj?.marginLevel) ??
+    (equityVal !== null && marginVal !== null && marginVal > 0
+      ? Number(((equityVal / marginVal) * 100).toFixed(2))
+      : 0);
+
+  const profitVal =
+    toFiniteNumber(raw.profit) ??
+    toFiniteNumber(raw.floatingProfit) ??
+    toFiniteNumber(marginObj?.profit) ??
+    toFiniteNumber(accountObj?.profit) ??
+    (equityVal !== null && balanceVal !== null ? Number((equityVal - balanceVal).toFixed(2)) : 0);
+
+  const leverageVal =
+    toFiniteNumber(raw.leverage) ??
+    toFiniteNumber(marginObj?.leverage) ??
+    toFiniteNumber(accountObj?.leverage) ??
+    0;
+
+  const currency = String(
+    raw.currency ?? marginObj?.currency ?? accountObj?.currency ?? 'USD'
+  )
+    .trim()
+    .toUpperCase();
+
+  // Live session status & hot state from TickerAll
+  const rawStatusStr = String(
+    raw.sessionStatus ?? raw.status ?? accountObj?.status ?? hints.sessionStatus ?? ''
+  ).trim();
+  const statusLower = rawStatusStr.toLowerCase();
+  const hotFlag = typeof raw.hot === 'boolean' ? raw.hot : undefined;
+
+  const isExplicitlyOffline =
+    hotFlag === false ||
+    statusLower === 'offline' ||
+    statusLower === 'disconnected' ||
+    statusLower === 'error' ||
+    statusLower === 'failed' ||
+    statusLower === 'closed';
+
+  const isConnecting = statusLower === 'connecting' || statusLower === 'starting' || statusLower === 'initializing';
+
+  const isOnlineStatus =
+    !isExplicitlyOffline &&
+    !isConnecting &&
+    (statusLower === 'online' ||
+      statusLower === 'connected' ||
+      statusLower === 'active' ||
+      hotFlag === true ||
+      balanceVal !== null);
+
+  const hasLiveFinancials = balanceVal !== null || equityVal !== null;
+  const isVerifiedOnline = isOnlineStatus && (hasLiveFinancials || statusLower === 'online' || statusLower === 'connected');
+
+  const normalizedStatus: MT5Account['status'] = isVerifiedOnline
+    ? 'connected'
+    : isConnecting
+      ? 'connecting'
+      : statusLower === 'error' || statusLower === 'failed'
+        ? 'error'
+        : 'disconnected';
+
+  const displayName = String(
+    hints.name ||
+      raw.name ||
+      raw.label ||
+      `${brokerDisplay}${login ? ` #${login}` : ''}`
+  ).trim();
+
+  const account: MT5Account = {
+    id: `tickerall-${accountId || login}`,
+    externalAccountId: accountId || undefined,
+    provider: 'tickerall',
+    platform,
+    isDemo,
+    rawStatus: rawStatusStr || (isVerifiedOnline ? 'online' : 'offline'),
+    hot: hotFlag,
+    name: displayName,
+    broker: brokerDisplay,
+    login: login || accountId,
+    server: server || 'Unknown Server',
     accountType,
-    currency,
-    status: isVerifiedOnline ? 'connected' : 'disconnected',
-    balance: Number.isFinite(balance) ? Number(balance.toFixed(2)) : 0,
-    equity: Number.isFinite(equity) ? Number(equity.toFixed(2)) : 0,
-    margin: Number.isFinite(margin) ? Number(margin.toFixed(2)) : 0,
-    freeMargin: Number.isFinite(freeMargin) ? Number(freeMargin.toFixed(2)) : 0,
-    marginLevel: margin > 0 ? Number(((equity / margin) * 100).toFixed(2)) : 0,
-    leverage: Number.isFinite(leverage) && leverage > 0 ? leverage : 100,
-    profit: Number.isFinite(profit) ? Number(profit.toFixed(2)) : 0,
+    currency: currency || 'USD',
+    status: normalizedStatus,
+    balance: balanceVal !== null ? Number(balanceVal.toFixed(2)) : 0,
+    equity: equityVal !== null ? Number(equityVal.toFixed(2)) : balanceVal !== null ? Number(balanceVal.toFixed(2)) : 0,
+    margin: marginVal !== null ? Number(marginVal.toFixed(2)) : 0,
+    freeMargin: freeMarginVal !== null ? Number(freeMarginVal.toFixed(2)) : 0,
+    marginLevel: marginLevelVal !== null ? Number(marginLevelVal.toFixed(2)) : 0,
+    leverage: leverageVal !== null && leverageVal > 0 ? Math.round(leverageVal) : 0,
+    profit: profitVal !== null ? Number(profitVal.toFixed(2)) : 0,
     lastHeartbeat: new Date().toISOString(),
     pingMs: Math.max(1, latencyMs),
     terminalOnline: isVerifiedOnline,
     brokerVerified: isVerifiedOnline,
     verificationStatus: isVerifiedOnline ? 'verified' : 'unverified',
-    verificationError: isVerifiedOnline ? undefined : `Cloud account state reported as "${rawState || 'offline'}".`,
+    verificationError: isVerifiedOnline
+      ? undefined
+      : isConnecting
+        ? 'TickerAll session is still connecting to broker...'
+        : `TickerAll session status: "${rawStatusStr || 'offline'}".`,
   };
+
+  const rawPositions = extractArrayFromPayload(raw, ['positions', 'openPositions']);
+  const embeddedPositions = rawPositions
+    .map(p => normalizeTickerAllPosition(p, account))
+    .filter((p): p is Position => p !== null);
+
+  return { account, embeddedPositions };
 }
 
-function normalizeProviderPosition(raw: any, account: MT5Account): Position | null {
+export function normalizeTickerAllPosition(raw: any, account: MT5Account): Position | null {
   if (!raw || typeof raw !== 'object') return null;
-  const externalPositionId = String(raw.id ?? raw.positionId ?? raw.position_id ?? raw.ticket ?? '').trim();
-  const numericTicket = Number(raw.ticket ?? raw.id ?? externalPositionId.replace(/\D/g, '')) || Math.floor(Math.random() * 900000 + 100000);
+  const externalPositionId = String(raw.ticket ?? raw.id ?? raw.positionId ?? '').trim();
+  const numericTicket = Number(raw.ticket ?? raw.id ?? externalPositionId.replace(/\D/g, ''));
   const symbol = String(raw.symbol ?? '').trim();
-  if (!symbol) return null;
+  if (!symbol || !Number.isFinite(numericTicket) || numericTicket <= 0) return null;
 
-  const sideRaw = String(raw.type ?? raw.side ?? 'BUY').toUpperCase();
+  const sideRaw = String(raw.side ?? raw.type ?? 'BUY').toUpperCase();
   const type: 'BUY' | 'SELL' = sideRaw.includes('SELL') ? 'SELL' : 'BUY';
-  const lots = Number(raw.volume ?? raw.lots ?? raw.size ?? 0.01);
-  const openPrice = Number(raw.openPrice ?? raw.open_price ?? raw.priceOpen ?? raw.entryPrice ?? 0);
-  const currentPrice = Number(raw.currentPrice ?? raw.current_price ?? raw.priceCurrent ?? openPrice);
-  const sl = Number(raw.stopLoss ?? raw.stop_loss ?? raw.sl ?? 0);
-  const tp = Number(raw.takeProfit ?? raw.take_profit ?? raw.tp ?? 0);
-  const profit = Number(raw.profit ?? raw.unrealizedProfit ?? raw.pnl ?? 0);
-  const swap = Number(raw.swap ?? 0);
-  const magic = Number(raw.magic ?? raw.magicNumber ?? 888101);
+  const lots = toFiniteNumber(raw.volume ?? raw.lots ?? raw.size) ?? 0.01;
+  const openPrice = toFiniteNumber(raw.entryPrice ?? raw.openPrice ?? raw.open_price ?? raw.priceOpen) ?? 0;
+  const currentPrice = toFiniteNumber(raw.currentPrice ?? raw.current_price ?? raw.priceCurrent) ?? openPrice;
+  const sl = toFiniteNumber(raw.stopLoss ?? raw.stop_loss ?? raw.sl) ?? 0;
+  const tp = toFiniteNumber(raw.takeProfit ?? raw.take_profit ?? raw.tp) ?? 0;
+  const profit = toFiniteNumber(raw.profit ?? raw.unrealizedProfit ?? raw.pnl) ?? 0;
+  const swap = toFiniteNumber(raw.swap) ?? 0;
+  const magic = toFiniteNumber(raw.magic ?? raw.magicNumber) ?? 888101;
   const robotId: RobotId = magic === 888102 ? 'straddle_ai' : magic === 888103 ? 'ema_ai' : 'crt_ai';
 
   return {
-    ticket: numericTicket,
-    externalPositionId: externalPositionId || String(numericTicket),
+    ticket: Math.trunc(numericTicket),
+    externalPositionId: externalPositionId || String(Math.trunc(numericTicket)),
     accountId: account.id,
     accountType: account.accountType,
     symbol,
     type,
-    lots: Number.isFinite(lots) ? lots : 0.01,
-    openPrice: Number.isFinite(openPrice) ? openPrice : 0,
-    currentPrice: Number.isFinite(currentPrice) ? currentPrice : 0,
-    sl: Number.isFinite(sl) ? sl : 0,
-    tp: Number.isFinite(tp) ? tp : 0,
-    profit: Number.isFinite(profit) ? Number(profit.toFixed(2)) : 0,
-    swap: Number.isFinite(swap) ? Number(swap.toFixed(2)) : 0,
-    openTime: String(raw.time ?? raw.openTime ?? raw.open_time ?? new Date().toISOString()),
+    lots,
+    openPrice,
+    currentPrice,
+    sl,
+    tp,
+    profit: Number(profit.toFixed(2)),
+    swap: Number(swap.toFixed(2)),
+    openTime: String(raw.openTime ?? raw.open_time ?? raw.time ?? new Date().toISOString()),
     robotId,
-    magicNumber: magic,
+    magicNumber: Math.trunc(magic),
     comment: String(raw.comment ?? ''),
-    pips: Number(raw.pips ?? 0),
+    pips: toFiniteNumber(raw.pips) ?? 0,
   };
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * Fetches live account details (balance, equity, margin, freeMargin, leverage, status, positions)
+ * from official GET /v1/accounts/{accountId}.
+ */
+export async function fetchTickerAllAccountDetail(
+  config: BrokerApiConfig,
+  apiKey: string,
+  accountId: string,
+  hints: AccountNormalizationHints = {}
+): Promise<{
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  account?: MT5Account;
+  positions: Position[];
+  errorCode?: string;
+  error?: string;
+}> {
+  if (!apiKey) {
+    return {
+      ok: false,
+      status: 401,
+      latencyMs: 0,
+      positions: [],
+      errorCode: 'MISSING_API_KEY',
+      error: 'TICKERALL_API_KEY is not configured on the backend server.',
+    };
+  }
+
+  const basePath = config.accountsEndpoint.replace(/\/+$/, '');
+  const detailUrl = buildEndpointUrl(config.baseUrl, `${basePath}/{accountId}`, { accountId });
+  const res = await tickerAllFetch(detailUrl, apiKey, { method: 'GET', timeoutMs: 15000 });
+
+  if (!res.ok) {
+    const err = parseTickerAllError(res.status, res.data, res.rawText);
+    return {
+      ok: false,
+      status: res.status,
+      latencyMs: res.latencyMs,
+      positions: [],
+      errorCode: err.code,
+      error: err.formatted,
+    };
+  }
+
+  const normalized = normalizeTickerAllAccount(res.data, res.latencyMs, {
+    ...hints,
+    accountId,
+  });
+
+  if (!normalized) {
+    return {
+      ok: false,
+      status: res.status,
+      latencyMs: res.latencyMs,
+      positions: [],
+      errorCode: 'UNRECOGNIZED_ACCOUNT_PAYLOAD',
+      error: `TickerAll GET /v1/accounts/${accountId} returned an unexpected response structure.`,
+    };
+  }
+
+  let positions = normalized.embeddedPositions;
+  const hasEmbeddedPositionsArray =
+    Array.isArray(res.data?.positions) || Array.isArray(res.data?.data?.positions);
+
+  // Fallback to dedicated positions endpoint only when not already included in GET /v1/accounts/{id}
+  if (!hasEmbeddedPositionsArray && normalized.account.terminalOnline) {
+    try {
+      positions = await fetchPositionsFromProvider(config, apiKey, normalized.account);
+    } catch {
+      // Keep empty positions if separate endpoint is unavailable
+    }
+  }
+
+  return {
+    ok: true,
+    status: res.status,
+    latencyMs: res.latencyMs,
+    account: normalized.account,
+    positions,
+  };
+}
+
+/**
+ * Fetches all accounts from TickerAll GET /v1/accounts and enriches each with live GET /v1/accounts/{accountId} data.
+ */
 export async function fetchAccountsFromProvider(
   config: BrokerApiConfig,
-  apiKey: string
+  apiKey: string,
+  existingAccounts: MT5Account[] = []
 ): Promise<{
   ok: boolean;
   status: number;
   latencyMs: number;
   accounts: MT5Account[];
+  positions: Position[];
+  errorCode?: string;
   message: string;
 }> {
   if (!apiKey) {
@@ -377,52 +715,94 @@ export async function fetchAccountsFromProvider(
       status: 401,
       latencyMs: 0,
       accounts: [],
-      message: `No API key configured for ${config.providerLabel}. Add your API key in the Admin Console (or BROKER_API_KEY secret).`,
+      positions: [],
+      errorCode: 'MISSING_API_KEY',
+      message: 'TICKERALL_API_KEY is not configured on the backend server. Set TICKERALL_API_KEY in Secrets or Admin Console.',
     };
   }
 
   const url = buildEndpointUrl(config.baseUrl, config.accountsEndpoint);
-  const res = await secureProviderFetch(url, config, apiKey, { method: 'GET' });
+  const res = await tickerAllFetch(url, apiKey, { method: 'GET', timeoutMs: 15000 });
 
   if (!res.ok) {
-    const errDetail = res.data?.message || res.data?.error || `HTTP ${res.status}`;
+    const err = parseTickerAllError(res.status, res.data, res.rawText);
     return {
       ok: false,
       status: res.status,
       latencyMs: res.latencyMs,
       accounts: [],
-      message: `${config.providerLabel} returned HTTP ${res.status}: ${errDetail}`,
+      positions: [],
+      errorCode: err.code,
+      message: err.formatted,
     };
   }
 
   const rawList = extractArrayFromPayload(res.data, ['accounts', 'items', 'results', 'sessions']);
-  const normalized: MT5Account[] = [];
+  const normalizedAccounts: MT5Account[] = [];
+  const allPositions: Position[] = [];
 
   for (const item of rawList) {
-    let enriched = item;
-    // For MetaApi, fetch live balance/equity from client API when deployed
-    if (config.provider === 'metaapi' && config.clientApiUrl && item?._id) {
+    const itemId = String(item?.accountId ?? item?.account_id ?? item?.id ?? '').trim();
+    const existing = existingAccounts.find(
+      a => (itemId && a.externalAccountId === itemId) || (item?.account && a.login === String(item.account))
+    );
+
+    const hints: AccountNormalizationHints = {
+      accountId: itemId || existing?.externalAccountId,
+      login: item?.account !== undefined ? String(item.account) : existing?.login,
+      server: item?.server || existing?.server,
+      platform: inferPlatform(item?.broker ?? existing?.platform, existing?.platform || 'mt5'),
+      brokerLabel: existing?.broker,
+      name: existing?.name,
+      isDemo: typeof item?.isDemo === 'boolean' ? item.isDemo : existing?.isDemo,
+      sessionStatus: item?.status,
+    };
+
+    let finalAccount: MT5Account | null = null;
+    let accPositions: Position[] = [];
+
+    // Query GET /v1/accounts/{accountId} for live balance, equity, margin, positions, and runtime status
+    if (itemId) {
       try {
-        const infoUrl = buildEndpointUrl(
-          config.clientApiUrl,
-          '/users/current/accounts/{accountId}/account-information',
-          { accountId: String(item._id) }
-        );
-        const infoRes = await secureProviderFetch(infoUrl, config, apiKey, { method: 'GET', timeoutMs: 6000 });
-        if (infoRes.ok && infoRes.data && typeof infoRes.data === 'object') {
-          enriched = { ...item, ...infoRes.data };
+        const detail = await fetchTickerAllAccountDetail(config, apiKey, itemId, hints);
+        if (detail.ok && detail.account) {
+          finalAccount = detail.account;
+          accPositions = detail.positions;
+        } else {
+          // If 409 BROKER_ACCOUNT_NOT_HOT or offline, preserve account record marked disconnected with exact reason
+          const fallback = normalizeTickerAllAccount(item, res.latencyMs, hints);
+          if (fallback) {
+            finalAccount = {
+              ...fallback.account,
+              status: 'disconnected',
+              terminalOnline: false,
+              brokerVerified: false,
+              verificationStatus: 'unverified',
+              verificationError: detail.error || fallback.account.verificationError,
+            };
+          }
         }
       } catch {
-        // Keep provisioning record if client-api region differs or account is deploying
+        const fallback = normalizeTickerAllAccount(item, res.latencyMs, hints);
+        if (fallback) {
+          finalAccount = fallback.account;
+          accPositions = fallback.embeddedPositions;
+        }
+      }
+    } else {
+      const fallback = normalizeTickerAllAccount(item, res.latencyMs, hints);
+      if (fallback) {
+        finalAccount = fallback.account;
+        accPositions = fallback.embeddedPositions;
       }
     }
 
-    const acc = normalizeProviderAccount(enriched, config.provider, res.latencyMs);
-    if (acc) {
-      if (config.demoOnlyTesting && acc.accountType !== 'DEMO') {
+    if (finalAccount) {
+      if (config.demoOnlyTesting && finalAccount.accountType !== 'DEMO') {
         continue;
       }
-      normalized.push(acc);
+      normalizedAccounts.push(finalAccount);
+      allPositions.push(...accPositions);
     }
   }
 
@@ -430,11 +810,12 @@ export async function fetchAccountsFromProvider(
     ok: true,
     status: res.status,
     latencyMs: res.latencyMs,
-    accounts: normalized,
+    accounts: normalizedAccounts,
+    positions: allPositions,
     message:
-      normalized.length > 0
-        ? `Synced ${normalized.length} real ${config.demoOnlyTesting ? 'DEMO ' : ''}account(s) from ${config.providerLabel} (${res.latencyMs}ms).`
-        : `Connected to ${config.providerLabel} (${res.latencyMs}ms), but 0 matching accounts were returned. Add an account in ${config.dashboardUrl} or connect one below.`,
+      normalizedAccounts.length > 0
+        ? `Synced ${normalizedAccounts.length} real ${config.demoOnlyTesting ? 'DEMO ' : ''}account(s) from TickerAll Cloud API (${res.latencyMs}ms).`
+        : `Authenticated with TickerAll Cloud API (${res.latencyMs}ms), 0 connected MT4/MT5 sessions found. Connect an account with your MT5 credentials below.`,
   };
 }
 
@@ -444,132 +825,263 @@ export async function fetchPositionsFromProvider(
   account: MT5Account
 ): Promise<Position[]> {
   if (!apiKey || !account.externalAccountId) return [];
-  const baseForPositions =
-    config.provider === 'metaapi' && config.clientApiUrl ? config.clientApiUrl : config.baseUrl;
-  const url = buildEndpointUrl(baseForPositions, config.positionsEndpoint, {
+  const url = buildEndpointUrl(config.baseUrl, config.positionsEndpoint, {
     accountId: account.externalAccountId,
   });
 
-  const res = await secureProviderFetch(url, config, apiKey, { method: 'GET', timeoutMs: 8000 });
+  const res = await tickerAllFetch(url, apiKey, { method: 'GET', timeoutMs: 10000 });
   if (!res.ok) return [];
   const rawList = extractArrayFromPayload(res.data, ['positions', 'openPositions', 'items']);
   return rawList
-    .map(item => normalizeProviderPosition(item, account))
+    .map(item => normalizeTickerAllPosition(item, account))
     .filter((p): p is Position => p !== null);
 }
 
+/**
+ * Connects an MT4/MT5 account via official TickerAll POST /v1/sessions, extracts
+ * accountId, isDemo, and status, then queries GET /v1/accounts/{accountId} for real financials.
+ */
 export async function connectBrokerAccountViaProvider(
   config: BrokerApiConfig,
   apiKey: string,
   input: {
-    name: string;
-    broker: string;
+    name?: string;
+    brokerLabel?: string;
+    platform: MTPlatform;
     login: string;
     password: string;
     server: string;
-    accountType: 'DEMO' | 'LIVE';
-    currency: string;
-    leverage: number;
-    externalAccountId?: string;
+    terminalType?: TerminalType;
   }
-): Promise<{ ok: boolean; account?: MT5Account; error?: string }> {
+): Promise<{
+  ok: boolean;
+  status?: number;
+  errorCode?: string;
+  account?: MT5Account;
+  positions?: Position[];
+  session?: { accountId: string; isDemo?: boolean; status?: string };
+  error?: string;
+}> {
   if (!apiKey) {
     return {
       ok: false,
-      error: `Configure your ${config.providerLabel} API key in the Admin Console before connecting broker accounts.`,
+      status: 401,
+      errorCode: 'MISSING_API_KEY',
+      error: 'TICKERALL_API_KEY is not configured on the backend server. Set TICKERALL_API_KEY in Secrets or Admin Console.',
     };
   }
 
-  // If the user supplied an existing cloud accountId from TickerAll / MetaApi dashboard, verify it directly
-  if (input.externalAccountId) {
-    const directUrl = buildEndpointUrl(
-      config.provider === 'metaapi' && config.clientApiUrl ? config.clientApiUrl : config.baseUrl,
-      config.provider === 'metaapi'
-        ? '/users/current/accounts/{accountId}/account-information'
-        : `${config.accountsEndpoint.replace(/\/+$/, '')}/{accountId}`,
-      { accountId: input.externalAccountId }
-    );
-    const res = await secureProviderFetch(directUrl, config, apiKey, { method: 'GET' });
-    if (!res.ok) {
-      const detail = res.data?.message || res.data?.error || `HTTP ${res.status}`;
-      return {
-        ok: false,
-        error: `${config.providerLabel} could not verify account ID "${input.externalAccountId}": ${detail}`,
-      };
-    }
-    const payload = res.data?.account || res.data?.data || res.data;
-    const normalized = normalizeProviderAccount(
-      {
-        ...payload,
-        accountId: input.externalAccountId,
-        name: input.name || payload?.name,
-        broker: payload?.broker || input.broker,
-        login: payload?.login || input.login,
-        server: payload?.server || input.server,
-        accountType: payload?.accountType || input.accountType,
-      },
-      config.provider,
-      res.latencyMs
-    );
-    if (!normalized) {
-      return { ok: false, error: `${config.providerLabel} returned an unrecognized account payload.` };
-    }
-    return { ok: true, account: normalized };
-  }
-
-  // Otherwise start a new cloud session on TickerAll / MetaApi / Custom API using broker login credentials
-  const sessionUrl = buildEndpointUrl(config.baseUrl, config.sessionsEndpoint);
-  const body =
-    config.provider === 'metaapi'
-      ? {
-          name: input.name,
-          type: 'cloud',
-          login: input.login,
-          password: input.password,
-          server: input.server,
-          platform: 'mt5',
-          magic: 888101,
-        }
-      : {
-          name: input.name,
-          broker: input.broker,
-          login: input.login,
-          password: input.password,
-          server: input.server,
-          platform: 'mt5',
-          accountType: input.accountType,
-        };
-
-  const res = await secureProviderFetch(sessionUrl, config, apiKey, { method: 'POST', body });
-  if (!res.ok) {
-    const detail = res.data?.message || res.data?.error || `HTTP ${res.status}`;
+  const exactServer = String(input.server || '').trim();
+  if (!exactServer) {
     return {
       ok: false,
-      error: `${config.providerLabel} rejected broker session (${res.status}): ${detail}`,
+      status: 400,
+      errorCode: 'MISSING_SERVER',
+      error: 'Exact MT5/MT4 broker server name is required.',
     };
   }
 
-  const created = res.data?.account || res.data?.session || res.data?.data || res.data;
-  const normalized = normalizeProviderAccount(
-    {
-      ...created,
-      name: input.name,
-      broker: created?.broker || input.broker,
-      login: created?.login || input.login,
-      server: created?.server || input.server,
-      accountType: created?.accountType || input.accountType,
-      currency: created?.currency || input.currency,
-      leverage: created?.leverage || input.leverage,
-    },
-    config.provider,
-    res.latencyMs
-  );
-
-  if (!normalized) {
-    return { ok: false, error: `${config.providerLabel} session response did not include account details.` };
+  const cleanLogin = String(input.login || '').trim();
+  if (!/^\d{4,15}$/.test(cleanLogin)) {
+    return {
+      ok: false,
+      status: 400,
+      errorCode: 'INVALID_ACCOUNT_NUMBER',
+      error: 'MT5/MT4 login must be a valid numeric account number (4-15 digits). Do not enter a Cloud Account ID or API key.',
+    };
   }
 
-  return { ok: true, account: normalized };
+  const accountNumber = Number(cleanLogin);
+  if (!Number.isSafeInteger(accountNumber) || accountNumber <= 0) {
+    return {
+      ok: false,
+      status: 400,
+      errorCode: 'INVALID_ACCOUNT_NUMBER',
+      error: 'MT5/MT4 login must be a valid positive integer.',
+    };
+  }
+
+  if (!input.password || typeof input.password !== 'string') {
+    return {
+      ok: false,
+      status: 400,
+      errorCode: 'MISSING_PASSWORD',
+      error: 'MT5/MT4 trading password is required.',
+    };
+  }
+
+  const platform: MTPlatform = input.platform === 'mt4' ? 'mt4' : 'mt5';
+  const terminalType: TerminalType =
+    input.terminalType === 'WEB' || input.terminalType === 'CLIENT' ? input.terminalType : 'MOBILE';
+
+  // Official TickerAll POST /v1/sessions payload — exact field names and types
+  const sessionUrl = buildEndpointUrl(config.baseUrl, config.sessionsEndpoint);
+  const sessionBody = {
+    broker: platform,
+    server: exactServer,
+    account: accountNumber,
+    password: input.password,
+    terminalType,
+  };
+
+  let res: { ok: boolean; status: number; data: any; rawText: string; latencyMs: number };
+  try {
+    res = await tickerAllFetch(sessionUrl, apiKey, {
+      method: 'POST',
+      body: sessionBody,
+      timeoutMs: 30000,
+    });
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 502,
+      errorCode: 'NETWORK_ERROR',
+      error: err?.message || 'Failed to connect to https://api.tickerall.com/v1/sessions.',
+    };
+  }
+
+  if (!res.ok) {
+    const err = parseTickerAllError(res.status, res.data, res.rawText);
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: err.code,
+      error: err.formatted,
+    };
+  }
+
+  // Extract official session response fields: accountId, isDemo, status
+  const sessionPayload =
+    res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data;
+
+  const accountId = String(
+    sessionPayload?.accountId ?? sessionPayload?.account_id ?? sessionPayload?.id ?? ''
+  ).trim();
+
+  if (!accountId) {
+    return {
+      ok: false,
+      status: res.status,
+      errorCode: 'MISSING_ACCOUNT_ID',
+      error: `TickerAll POST /v1/sessions succeeded (HTTP ${res.status}) but did not return an accountId.`,
+    };
+  }
+
+  const isDemo: boolean | undefined =
+    typeof sessionPayload?.isDemo === 'boolean'
+      ? sessionPayload.isDemo
+      : typeof sessionPayload?.is_demo === 'boolean'
+        ? sessionPayload.is_demo
+        : undefined;
+
+  const sessionStatus: string = String(sessionPayload?.status ?? 'online').trim();
+
+  // Enforce Admin Demo-Only mode strictly against the verified TickerAll `isDemo` flag when enabled
+  if (config.demoOnlyTesting && isDemo === false) {
+    return {
+      ok: false,
+      status: 403,
+      errorCode: 'DEMO_ONLY_MODE',
+      error: 'Admin Demo-Only Testing mode is enabled, and TickerAll verified this account as LIVE (isDemo: false). Disable Demo-Only mode in Admin Console to use LIVE accounts.',
+    };
+  }
+
+  const hints: AccountNormalizationHints = {
+    accountId,
+    login: String(accountNumber),
+    server: exactServer,
+    platform,
+    brokerLabel: input.brokerLabel,
+    name: input.name,
+    isDemo,
+    sessionStatus,
+  };
+
+  // Query GET /v1/accounts/{accountId} immediately to retrieve real balance, equity, margin, and positions
+  let detailRes = await fetchTickerAllAccountDetail(config, apiKey, accountId, hints);
+
+  // If TickerAll session is still warming up ("connecting"), briefly poll up to 2 times
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const needsRetry =
+      !detailRes.ok ||
+      (detailRes.account &&
+        detailRes.account.status === 'connecting' &&
+        detailRes.account.balance === 0 &&
+        detailRes.account.equity === 0);
+    if (!needsRetry) break;
+    await sleep(1200);
+    detailRes = await fetchTickerAllAccountDetail(config, apiKey, accountId, hints);
+  }
+
+  if (detailRes.ok && detailRes.account) {
+    return {
+      ok: true,
+      status: res.status,
+      account: detailRes.account,
+      positions: detailRes.positions,
+      session: { accountId, isDemo, status: sessionStatus },
+    };
+  }
+
+  // Fallback: session succeeded on TickerAll and returned accountId/isDemo/status,
+  // even if GET /v1/accounts/{accountId} returned an error or is still warming up.
+  const fallback = normalizeTickerAllAccount(
+    {
+      ...sessionPayload,
+      accountId,
+      broker: platform,
+      server: exactServer,
+      account: accountNumber,
+      isDemo,
+      status: sessionStatus,
+    },
+    res.latencyMs,
+    hints
+  );
+
+  if (!fallback) {
+    return {
+      ok: false,
+      status: detailRes.status || res.status,
+      errorCode: detailRes.errorCode || 'ACCOUNT_FETCH_FAILED',
+      error:
+        detailRes.error ||
+        `TickerAll created session ${accountId}, but failed to load account financials.`,
+    };
+  }
+
+  return {
+    ok: true,
+    status: res.status,
+    account: fallback.account,
+    positions: fallback.embeddedPositions,
+    session: { accountId, isDemo, status: sessionStatus },
+  };
+}
+
+/**
+ * Disconnects an active TickerAll session via DELETE /v1/sessions/{accountId}.
+ */
+export async function disconnectTickerAllSession(
+  config: BrokerApiConfig,
+  apiKey: string,
+  accountId: string
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  if (!apiKey || !accountId) {
+    return { ok: false, status: 400, error: 'Missing API key or TickerAll accountId.' };
+  }
+  const baseSessions = config.sessionsEndpoint.replace(/\/+$/, '');
+  const url = buildEndpointUrl(config.baseUrl, `${baseSessions}/{accountId}`, { accountId });
+  try {
+    const res = await tickerAllFetch(url, apiKey, { method: 'DELETE', timeoutMs: 12000 });
+    if (res.ok || res.status === 204 || res.status === 404) {
+      return { ok: true, status: res.status };
+    }
+    const err = parseTickerAllError(res.status, res.data, res.rawText);
+    return { ok: false, status: res.status, error: err.formatted };
+  } catch (err: any) {
+    return { ok: false, status: 502, error: err?.message || 'Failed to disconnect TickerAll session.' };
+  }
 }
 
 export async function closePositionViaProvider(
@@ -577,32 +1089,19 @@ export async function closePositionViaProvider(
   apiKey: string,
   account: MT5Account,
   position: Position
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; status?: number; errorCode?: string; error?: string }> {
   if (!apiKey || !account.externalAccountId) {
-    return { ok: false, error: 'Missing cloud API key or external account ID.' };
+    return { ok: false, status: 400, error: 'Missing TICKERALL_API_KEY or TickerAll accountId.' };
   }
   const posId = position.externalPositionId || String(position.ticket);
-
-  if (config.provider === 'metaapi') {
-    const base = config.clientApiUrl || config.baseUrl;
-    const url = buildEndpointUrl(base, config.ordersEndpoint, { accountId: account.externalAccountId });
-    const res = await secureProviderFetch(url, config, apiKey, {
-      method: 'POST',
-      body: { actionType: 'POSITION_CLOSE_ID', positionId: posId },
-    });
-    return res.ok
-      ? { ok: true }
-      : { ok: false, error: res.data?.message || `MetaApi close failed (HTTP ${res.status})` };
-  }
-
   const basePosUrl = buildEndpointUrl(config.baseUrl, config.positionsEndpoint, {
     accountId: account.externalAccountId,
   });
   const closeUrl = `${basePosUrl.replace(/\/+$/, '')}/${encodeURIComponent(posId)}`;
-  const res = await secureProviderFetch(closeUrl, config, apiKey, { method: 'DELETE' });
-  return res.ok
-    ? { ok: true }
-    : { ok: false, error: res.data?.message || `${config.providerLabel} close failed (HTTP ${res.status})` };
+  const res = await tickerAllFetch(closeUrl, apiKey, { method: 'DELETE', timeoutMs: 15000 });
+  if (res.ok) return { ok: true, status: res.status };
+  const err = parseTickerAllError(res.status, res.data, res.rawText);
+  return { ok: false, status: res.status, errorCode: err.code, error: err.formatted };
 }
 
 export async function modifyPositionViaProvider(
@@ -612,33 +1111,21 @@ export async function modifyPositionViaProvider(
   position: Position,
   sl: number,
   tp: number
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; status?: number; errorCode?: string; error?: string }> {
   if (!apiKey || !account.externalAccountId) {
-    return { ok: false, error: 'Missing cloud API key or external account ID.' };
+    return { ok: false, status: 400, error: 'Missing TICKERALL_API_KEY or TickerAll accountId.' };
   }
   const posId = position.externalPositionId || String(position.ticket);
-
-  if (config.provider === 'metaapi') {
-    const base = config.clientApiUrl || config.baseUrl;
-    const url = buildEndpointUrl(base, config.ordersEndpoint, { accountId: account.externalAccountId });
-    const res = await secureProviderFetch(url, config, apiKey, {
-      method: 'POST',
-      body: { actionType: 'POSITION_MODIFY', positionId: posId, stopLoss: sl, takeProfit: tp },
-    });
-    return res.ok
-      ? { ok: true }
-      : { ok: false, error: res.data?.message || `MetaApi modify failed (HTTP ${res.status})` };
-  }
-
   const basePosUrl = buildEndpointUrl(config.baseUrl, config.positionsEndpoint, {
     accountId: account.externalAccountId,
   });
   const modUrl = `${basePosUrl.replace(/\/+$/, '')}/${encodeURIComponent(posId)}`;
-  const res = await secureProviderFetch(modUrl, config, apiKey, {
+  const res = await tickerAllFetch(modUrl, apiKey, {
     method: 'PATCH',
     body: { stopLoss: sl, takeProfit: tp },
+    timeoutMs: 15000,
   });
-  return res.ok
-    ? { ok: true }
-    : { ok: false, error: res.data?.message || `${config.providerLabel} modify failed (HTTP ${res.status})` };
+  if (res.ok) return { ok: true, status: res.status };
+  const err = parseTickerAllError(res.status, res.data, res.rawText);
+  return { ok: false, status: res.status, errorCode: err.code, error: err.formatted };
 }

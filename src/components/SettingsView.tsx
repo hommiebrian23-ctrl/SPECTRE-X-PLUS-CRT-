@@ -82,7 +82,7 @@ export const SettingsView: React.FC = () => {
               </span>
             </h2>
             <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
-              Switch TickerAll / MetaApi / Custom API &amp; set GitHub APK link
+              Configure TickerAll Cloud API &amp; set GitHub APK link
             </p>
           </div>
         </div>

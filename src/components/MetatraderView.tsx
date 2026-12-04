@@ -37,6 +37,10 @@ export const MetatraderView: React.FC = () => {
   } = useTrading();
 
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [reconnectAccountId, setReconnectAccountId] = useState<string | null>(null);
+  const [reconnectPassword, setReconnectPassword] = useState('');
+  const [reconnectError, setReconnectError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [confirmDeleteAccountId, setConfirmDeleteAccountId] = useState<string | null>(null);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
@@ -46,6 +50,37 @@ export const MetatraderView: React.FC = () => {
     setTestingId(id);
     await testAccountConnection(id);
     setTestingId(null);
+  };
+
+  const handleReconnectClick = async (id: string) => {
+    setConnectingId(id);
+    setReconnectError(null);
+    const res = await connectAccount(id);
+    setConnectingId(null);
+    if (!res.ok && res.requiresPassword) {
+      setReconnectAccountId(id);
+      setReconnectPassword('');
+      setReconnectError(res.error || 'Enter your MT4/MT5 trading password to re-establish the TickerAll session.');
+    }
+  };
+
+  const handleReconnectWithPassword = async (id: string) => {
+    if (!reconnectPassword) {
+      setReconnectError('Enter your MT4/MT5 trading password.');
+      return;
+    }
+    setConnectingId(id);
+    setReconnectError(null);
+    const pwd = reconnectPassword;
+    setReconnectPassword('');
+    const res = await connectAccount(id, pwd);
+    setConnectingId(null);
+    if (res.ok) {
+      setReconnectAccountId(null);
+      setReconnectError(null);
+    } else {
+      setReconnectError(res.error || 'Failed to reconnect session.');
+    }
   };
 
   const handleCloudSync = async () => {
@@ -95,7 +130,7 @@ export const MetatraderView: React.FC = () => {
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 hover:border-[var(--accent-color)] border border-[#E2E8F0] dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-zinc-300"
           >
             <Shield className="w-3.5 h-3.5 text-[var(--accent-color)]" />
-            Switch API
+            API Settings
           </button>
 
           <button
@@ -132,7 +167,7 @@ export const MetatraderView: React.FC = () => {
             Connected Cloud Trading Accounts ({accounts.length})
           </h2>
           <span className="text-[11px] text-slate-500 dark:text-zinc-500 font-mono">
-            TickerAll · MetaApi · Custom API
+            TickerAll Cloud API · MT4 / MT5 · MOBILE
           </span>
         </div>
 
@@ -198,33 +233,45 @@ export const MetatraderView: React.FC = () => {
                       <span className="text-[11px] text-slate-500 dark:text-zinc-400 block mt-0.5">{acc.broker}</span>
                     </div>
 
-                    <span
-                      className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded ${
-                        acc.accountType === 'LIVE'
-                          ? 'bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-400 border border-red-500/30'
-                          : 'bg-amber-500/15 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30'
-                      }`}
-                    >
-                      {acc.accountType}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border border-[#E2E8F0] dark:border-white/10">
+                        {(acc.platform || 'mt5').toUpperCase()}
+                      </span>
+                      <span
+                        className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded ${
+                          acc.accountType === 'LIVE'
+                            ? 'bg-red-500/15 dark:bg-red-500/20 text-red-700 dark:text-red-400 border border-red-500/30'
+                            : 'bg-amber-500/15 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30'
+                        }`}
+                      >
+                        {acc.accountType}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Cloud Verification Badge */}
-                  <div className="mb-2.5">
+                  <div className="mb-2.5 space-y-1.5">
                     {isVerifiedOnline ? (
                       <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
-                        <ShieldCheck className="w-3 h-3" /> Verified Cloud Data
+                        <ShieldCheck className="w-3 h-3" /> Online · {acc.rawStatus || 'connected'}
                       </div>
                     ) : isMismatch ? (
                       <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-[10px] text-red-800 dark:text-red-300 space-y-0.5">
                         <div className="font-bold uppercase text-red-600 dark:text-red-400 flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3" /> Verification Error
+                          <AlertCircle className="w-3 h-3" /> Connection Error
                         </div>
-                        <p>{acc.verificationError || 'Cloud API verification failed for this account.'}</p>
+                        <p className="break-words">{acc.verificationError || 'TickerAll verification failed for this account.'}</p>
                       </div>
                     ) : (
-                      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-[10px] font-semibold uppercase text-slate-600 dark:text-zinc-400">
-                        <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" /> Offline · Re-Sync Cloud API
+                      <div className="space-y-1">
+                        <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-[10px] font-semibold uppercase text-slate-600 dark:text-zinc-400">
+                          <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400" /> {(acc.rawStatus || acc.status || 'offline').toUpperCase()}
+                        </div>
+                        {acc.verificationError && (
+                          <p className="text-[10px] text-amber-700 dark:text-amber-300 leading-snug break-words">
+                            {acc.verificationError}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
@@ -236,18 +283,34 @@ export const MetatraderView: React.FC = () => {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500 dark:text-zinc-500 font-sans">Server:</span>
-                      <span className="text-slate-700 dark:text-zinc-300 truncate max-w-[140px]">{acc.server}</span>
+                      <span className="text-slate-700 dark:text-zinc-300 truncate max-w-[155px]" title={acc.server}>{acc.server}</span>
                     </div>
+                    {acc.externalAccountId && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 dark:text-zinc-500 font-sans">Account ID:</span>
+                        <span className="text-slate-500 dark:text-zinc-400 truncate max-w-[130px] text-[10px]" title={acc.externalAccountId}>
+                          {acc.externalAccountId}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between">
                       <span className="text-slate-500 dark:text-zinc-500 font-sans">Balance:</span>
                       <span className="text-[#0F172A] dark:text-white font-bold">
-                        {isVerifiedOnline ? `${acc.currency} ${acc.balance.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : 'Offline'}
+                        {isVerifiedOnline ? `${acc.currency} ${acc.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
                       </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500 dark:text-zinc-500 font-sans">Equity:</span>
                       <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                        {isVerifiedOnline ? `${acc.currency} ${acc.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '—'}
+                        {isVerifiedOnline ? `${acc.currency} ${acc.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 dark:text-zinc-500 font-sans">Margin / Free:</span>
+                      <span className="text-slate-700 dark:text-zinc-300 text-[11px]">
+                        {isVerifiedOnline
+                          ? `${acc.margin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${acc.freeMargin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                          : '—'}
                       </span>
                     </div>
                     <div className="flex justify-between">
@@ -255,6 +318,46 @@ export const MetatraderView: React.FC = () => {
                       <span className="text-slate-700 dark:text-zinc-300">{isVerifiedOnline && acc.leverage ? `1:${acc.leverage}` : '—'}</span>
                     </div>
                   </div>
+
+                  {/* Inline Password Reconnect Form for Cooled/Offline Sessions */}
+                  {reconnectAccountId === acc.id && !isVerifiedOnline && (
+                    <div
+                      onClick={e => e.stopPropagation()}
+                      className="mb-3 p-2.5 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 space-y-2 text-[11px]"
+                    >
+                      {reconnectError && (
+                        <p className="text-red-600 dark:text-red-300 text-[10px] leading-snug break-words">{reconnectError}</p>
+                      )}
+                      <input
+                        type="password"
+                        value={reconnectPassword}
+                        onChange={e => setReconnectPassword(e.target.value)}
+                        placeholder={`Enter ${(acc.platform || 'mt5').toUpperCase()} password to reconnect`}
+                        className="w-full bg-white dark:bg-black/60 border border-[#E2E8F0] dark:border-white/10 rounded-lg px-2.5 py-1.5 text-[#0F172A] dark:text-white font-mono text-xs outline-none focus:border-[var(--accent-color)]"
+                      />
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReconnectAccountId(null);
+                            setReconnectPassword('');
+                            setReconnectError(null);
+                          }}
+                          className="px-2 py-1 rounded bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={connectingId === acc.id}
+                          onClick={() => handleReconnectWithPassword(acc.id)}
+                          className="px-2.5 py-1 rounded bg-[var(--accent-color)] text-white font-bold disabled:opacity-50"
+                        >
+                          {connectingId === acc.id ? 'Connecting...' : 'Reconnect Session'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Account Action Buttons */}
                   <div className="pt-2.5 border-t border-[#E2E8F0] dark:border-white/5 flex items-center justify-between gap-1 text-[11px]">
@@ -283,11 +386,12 @@ export const MetatraderView: React.FC = () => {
                       <button
                         onClick={e => {
                           e.stopPropagation();
-                          connectAccount(acc.id);
+                          handleReconnectClick(acc.id);
                         }}
-                        className="px-2.5 py-1 rounded bg-emerald-600 dark:bg-emerald-900/60 hover:bg-emerald-500 dark:hover:bg-emerald-800 text-white dark:text-emerald-200 font-medium"
+                        disabled={connectingId === acc.id}
+                        className="px-2.5 py-1 rounded bg-emerald-600 dark:bg-emerald-900/60 hover:bg-emerald-500 dark:hover:bg-emerald-800 text-white dark:text-emerald-200 font-medium disabled:opacity-50"
                       >
-                        Sync API
+                        {connectingId === acc.id ? 'Syncing...' : 'Reconnect'}
                       </button>
                     )}
 

@@ -211,13 +211,27 @@ export const HomeDashboard: React.FC = () => {
         </div>
       )}
 
-      {verifiedAccount && isRobotRunning && (
-        <div className="mb-5 rounded-2xl px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-500/30 flex items-center justify-between text-[11px] text-emerald-800 dark:text-emerald-300">
-          <span className="flex items-center gap-1.5 font-semibold">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            Verified {verifiedAccount.accountType} Broker Data · {verifiedAccount.broker} #{verifiedAccount.login}
-          </span>
-          <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400 font-bold">RUNNING</span>
+      {verifiedAccount && (
+        <div className="mb-5 rounded-2xl px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-500/30 flex flex-col gap-1.5 text-[11px] text-emerald-900 dark:text-emerald-200">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold truncate">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">
+                {(verifiedAccount.platform || 'mt5').toUpperCase()} {verifiedAccount.accountType} · #{verifiedAccount.login} ({verifiedAccount.server})
+              </span>
+            </span>
+            <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400 font-bold shrink-0">
+              {isRobotRunning ? 'RUNNING' : (verifiedAccount.rawStatus || 'ONLINE').toUpperCase()}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-emerald-800/85 dark:text-emerald-300/85 border-t border-emerald-200/70 dark:border-emerald-500/20 pt-1.5">
+            <span>
+              Margin: {verifiedAccount.currency} {verifiedAccount.margin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+            <span>
+              Free Margin: {verifiedAccount.currency} {verifiedAccount.freeMargin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
         </div>
       )}
 
@@ -227,13 +241,15 @@ export const HomeDashboard: React.FC = () => {
           <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-zinc-400">Balance</span>
           <div className="mt-1">
             <span className="text-lg font-mono font-bold text-[#0F172A] dark:text-white tracking-tight tabular-nums">
-              {activeAccount && activeAccount.terminalOnline
-                ? `${activeAccount.currency} ${activeAccount.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+              {(verifiedAccount || (activeAccount?.terminalOnline ? activeAccount : null))
+                ? `${(verifiedAccount || activeAccount)!.currency} ${(verifiedAccount || activeAccount)!.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                 : '—'}
             </span>
           </div>
           <span className="text-[10px] text-slate-500 dark:text-zinc-500 truncate">
-            {activeAccount ? `${activeAccount.broker} (${activeAccount.accountType})` : 'No broker connected'}
+            {(verifiedAccount || activeAccount)
+              ? `${(verifiedAccount || activeAccount)!.server} (${(verifiedAccount || activeAccount)!.accountType})`
+              : 'No broker connected'}
           </span>
         </div>
 
@@ -241,14 +257,14 @@ export const HomeDashboard: React.FC = () => {
           <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-zinc-400">Current Equity</span>
           <div className="mt-1">
             <span className="text-lg font-mono font-bold text-[#0F172A] dark:text-white tracking-tight tabular-nums">
-              {activeAccount && activeAccount.terminalOnline
-                ? `${activeAccount.currency} ${activeAccount.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+              {(verifiedAccount || (activeAccount?.terminalOnline ? activeAccount : null))
+                ? `${(verifiedAccount || activeAccount)!.currency} ${(verifiedAccount || activeAccount)!.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                 : '—'}
             </span>
           </div>
-          <span className={`text-[10px] font-mono ${activeAccount && activeAccount.profit < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-            {activeAccount && activeAccount.terminalOnline
-              ? `${activeAccount.profit >= 0 ? '+' : ''}${activeAccount.profit.toFixed(2)} Floating`
+          <span className={`text-[10px] font-mono ${(verifiedAccount || activeAccount) && (verifiedAccount || activeAccount)!.profit < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+            {(verifiedAccount || (activeAccount?.terminalOnline ? activeAccount : null))
+              ? `${(verifiedAccount || activeAccount)!.profit >= 0 ? '+' : ''}${(verifiedAccount || activeAccount)!.profit.toFixed(2)} Floating`
               : `Awaiting ${publicConfig.providerLabel}`}
           </span>
         </div>

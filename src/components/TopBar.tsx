@@ -64,7 +64,7 @@ export const TopBar: React.FC = () => {
           <button
             onClick={() => setActiveTab('admin')}
             className="flex items-center gap-2 px-3 py-1 rounded-full bg-slate-100 dark:bg-zinc-900/80 border border-[#E2E8F0] dark:border-white/10 hover:border-[var(--accent-color)] transition-colors text-xs text-slate-700 dark:text-zinc-300 whitespace-nowrap shrink-0"
-            title="Switch Cloud Broker API (TickerAll / MetaApi / Custom) in Admin Console"
+            title="Manage TickerAll Cloud API & APK settings in Admin Console"
           >
             <Cloud
               className={`w-3.5 h-3.5 ${

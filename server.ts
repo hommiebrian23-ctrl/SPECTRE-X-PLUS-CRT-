@@ -9,20 +9,22 @@ import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import {
   PROVIDER_PRESETS,
+  TICKERALL_BASE_URL,
   assertSafeOutboundHttpsUrl,
   closePositionViaProvider,
   connectBrokerAccountViaProvider,
+  disconnectTickerAllSession,
   fetchAccountsFromProvider,
-  fetchPositionsFromProvider,
+  fetchTickerAllAccountDetail,
   modifyPositionViaProvider,
   validateSafeExternalOrRelativeUrl,
 } from './src/server/brokerApiEngine.ts';
 import type {
   BrokerApiConfig,
-  BrokerApiProvider,
   MarketSymbol,
   MobileReleaseConfig,
   MT5Account,
+  MTPlatform,
   Position,
   PublicAppConfig,
   RiskManagementSettings,
@@ -111,15 +113,27 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-// ==================== CLOUD BROKER API & APK RELEASE CONFIG ====================
-let runtimeBrokerApiKey: string = (process.env.BROKER_API_KEY || process.env.TICKERALL_API_KEY || '').trim();
+// ==================== TICKERALL CLOUD API & APK RELEASE CONFIG ====================
+// Primary secret: process.env.TICKERALL_API_KEY (never exposed to browser/APK/GitHub)
+let runtimeOverrideTickerAllKey = '';
+
+function getEnvTickerAllApiKey(): string {
+  return (process.env.TICKERALL_API_KEY || '').trim();
+}
+
+function getActiveTickerAllApiKey(): string {
+  return (runtimeOverrideTickerAllKey || getEnvTickerAllApiKey()).trim();
+}
 
 let brokerApiConfig: BrokerApiConfig = {
   ...PROVIDER_PRESETS.tickerall,
-  hasApiKey: runtimeBrokerApiKey.length > 0,
-  maskedApiKey: maskApiKey(runtimeBrokerApiKey),
+  hasApiKey: getActiveTickerAllApiKey().length > 0,
+  hasEnvApiKey: getEnvTickerAllApiKey().length > 0,
+  maskedApiKey: maskApiKey(getActiveTickerAllApiKey()),
   lastSyncStatus: 'idle',
-  lastSyncMessage: 'Ready to connect to TickerAll Cloud API. Configure your API key in Admin Console to fetch demo/live accounts.',
+  lastSyncMessage: getActiveTickerAllApiKey()
+    ? 'TICKERALL_API_KEY detected. Ready to connect MT4/MT5 accounts via https://api.tickerall.com.'
+    : 'Configure TICKERALL_API_KEY in backend Secrets (or Admin Console) to connect MT4/MT5 accounts.',
 };
 
 let mobileReleaseConfig: MobileReleaseConfig = {
@@ -127,7 +141,7 @@ let mobileReleaseConfig: MobileReleaseConfig = {
   githubRepoUrl: '',
   apkVersion: '1.0.0',
   apkPopupEnabled: true,
-  releaseNotes: 'Direct Android APK install with TickerAll / MetaApi cloud broker engine — zero PC bridge required.',
+  releaseNotes: 'Direct Android APK install with TickerAll Cloud MT4/MT5 engine — zero PC bridge required.',
 };
 
 function maskApiKey(key: string): string {
@@ -137,10 +151,12 @@ function maskApiKey(key: string): string {
 }
 
 function getSafeBrokerApiConfig(): BrokerApiConfig {
+  const activeKey = getActiveTickerAllApiKey();
   return {
     ...brokerApiConfig,
-    hasApiKey: runtimeBrokerApiKey.length > 0,
-    maskedApiKey: maskApiKey(runtimeBrokerApiKey),
+    hasApiKey: activeKey.length > 0,
+    hasEnvApiKey: getEnvTickerAllApiKey().length > 0,
+    maskedApiKey: maskApiKey(activeKey),
   };
 }
 
@@ -149,7 +165,7 @@ function getPublicAppConfig(): PublicAppConfig {
     provider: brokerApiConfig.provider,
     providerLabel: brokerApiConfig.providerLabel,
     dashboardUrl: brokerApiConfig.dashboardUrl,
-    hasApiKey: runtimeBrokerApiKey.length > 0,
+    hasApiKey: getActiveTickerAllApiKey().length > 0,
     demoOnlyTesting: brokerApiConfig.demoOnlyTesting,
     lastSyncAt: brokerApiConfig.lastSyncAt,
     lastSyncStatus: brokerApiConfig.lastSyncStatus,
@@ -406,22 +422,45 @@ function stopAllRobotsIfNoVerifiedAccount(reason: string) {
   }
 }
 
+function upsertAccountRecord(account: MT5Account) {
+  const existingIdx = mt5Accounts.findIndex(
+    a =>
+      (account.externalAccountId && a.externalAccountId === account.externalAccountId) ||
+      (a.login === account.login && a.server.toLowerCase() === account.server.toLowerCase())
+  );
+  if (existingIdx >= 0) {
+    mt5Accounts[existingIdx] = account;
+  } else {
+    mt5Accounts.push(account);
+  }
+}
+
+function replaceAccountPositions(accountId: string, nextPositions: Position[]) {
+  openPositions = [
+    ...openPositions.filter(p => p.accountId !== accountId),
+    ...nextPositions,
+  ];
+}
+
 async function syncAllFromCloudProvider(silent = false): Promise<{
   ok: boolean;
+  status: number;
   accounts: MT5Account[];
   positions: Position[];
   message: string;
+  errorCode?: string;
   latencyMs: number;
 }> {
-  if (!runtimeBrokerApiKey) {
-    const msg = `Configure your ${brokerApiConfig.providerLabel} API key in Admin Console to fetch real demo/live accounts.`;
+  const apiKey = getActiveTickerAllApiKey();
+  if (!apiKey) {
+    const msg = 'TICKERALL_API_KEY is not configured on the backend server. Add TICKERALL_API_KEY in Secrets or Admin Console.';
     brokerApiConfig.lastSyncStatus = 'idle';
     brokerApiConfig.lastSyncMessage = msg;
-    return { ok: false, accounts: mt5Accounts, positions: openPositions, message: msg, latencyMs: 0 };
+    return { ok: false, status: 401, accounts: mt5Accounts, positions: openPositions, message: msg, errorCode: 'MISSING_API_KEY', latencyMs: 0 };
   }
 
   try {
-    const result = await fetchAccountsFromProvider(brokerApiConfig, runtimeBrokerApiKey);
+    const result = await fetchAccountsFromProvider(brokerApiConfig, apiKey, mt5Accounts);
     brokerApiConfig.lastSyncAt = new Date().toISOString();
     brokerApiConfig.lastSyncStatus = result.ok ? 'ok' : 'error';
     brokerApiConfig.lastSyncMessage = result.message;
@@ -431,54 +470,51 @@ async function syncAllFromCloudProvider(silent = false): Promise<{
         addLog({
           robotId: 'SYSTEM',
           level: 'error',
-          title: `${brokerApiConfig.providerLabel} Sync Failed`,
+          title: 'TickerAll Sync Failed',
           message: result.message,
         });
       }
-      return { ok: false, accounts: mt5Accounts, positions: openPositions, message: result.message, latencyMs: result.latencyMs };
+      return {
+        ok: false,
+        status: result.status,
+        accounts: mt5Accounts,
+        positions: openPositions,
+        message: result.message,
+        errorCode: result.errorCode,
+        latencyMs: result.latencyMs,
+      };
     }
 
-    // Merge returned cloud accounts with existing accounts (preserving manually linked accounts from the same provider)
     const byKey = new Map<string, MT5Account>();
     for (const acc of result.accounts) {
-      byKey.set(acc.externalAccountId || acc.login, acc);
+      byKey.set(acc.externalAccountId || acc.id, acc);
     }
     mt5Accounts = Array.from(byKey.values());
-
-    // Fetch live open positions for verified online accounts
-    const allPositions: Position[] = [];
-    for (const acc of mt5Accounts.filter(isAccountVerifiedAndOnline)) {
-      try {
-        const accPositions = await fetchPositionsFromProvider(brokerApiConfig, runtimeBrokerApiKey, acc);
-        allPositions.push(...accPositions);
-      } catch {
-        // Skip individual account position fetch failure
-      }
-    }
-    openPositions = allPositions;
+    openPositions = result.positions;
 
     if (!silent) {
       addLog({
         robotId: 'SYSTEM',
         level: 'info',
-        title: `${brokerApiConfig.providerLabel} Synced`,
+        title: 'TickerAll Cloud API Synced',
         message: result.message,
       });
     }
 
     stopAllRobotsIfNoVerifiedAccount(
-      `All robots stopped because ${brokerApiConfig.providerLabel} has no verified online accounts.`
+      'All robots stopped because TickerAll Cloud API has no verified online accounts.'
     );
 
     return {
       ok: true,
+      status: result.status,
       accounts: mt5Accounts,
       positions: openPositions,
       message: result.message,
       latencyMs: result.latencyMs,
     };
   } catch (err: any) {
-    const msg = err?.message || `Failed to reach ${brokerApiConfig.providerLabel}.`;
+    const msg = err?.message || 'Failed to reach https://api.tickerall.com.';
     brokerApiConfig.lastSyncAt = new Date().toISOString();
     brokerApiConfig.lastSyncStatus = 'error';
     brokerApiConfig.lastSyncMessage = msg;
@@ -486,17 +522,17 @@ async function syncAllFromCloudProvider(silent = false): Promise<{
       addLog({
         robotId: 'SYSTEM',
         level: 'error',
-        title: `${brokerApiConfig.providerLabel} Connection Error`,
+        title: 'TickerAll Connection Error',
         message: msg,
       });
     }
-    return { ok: false, accounts: mt5Accounts, positions: openPositions, message: msg, latencyMs: 0 };
+    return { ok: false, status: 502, accounts: mt5Accounts, positions: openPositions, message: msg, latencyMs: 0 };
   }
 }
 
-// Periodic background cloud sync when API key is configured
+// Periodic background cloud sync when TICKERALL_API_KEY is configured and sessions exist
 setInterval(() => {
-  if (runtimeBrokerApiKey && mt5Accounts.length > 0) {
+  if (getActiveTickerAllApiKey() && mt5Accounts.length > 0) {
     void syncAllFromCloudProvider(true);
   }
 }, 20000);
@@ -592,62 +628,41 @@ async function startServer() {
       const { brokerApi, apiKey, clearApiKey, mobileRelease } = req.body || {};
 
       if (brokerApi && typeof brokerApi === 'object') {
-        const provider: BrokerApiProvider =
-          brokerApi.provider === 'metaapi'
-            ? 'metaapi'
-            : brokerApi.provider === 'custom'
-              ? 'custom'
-              : 'tickerall';
-        const preset = PROVIDER_PRESETS[provider];
-
-        const nextBaseUrl = String(brokerApi.baseUrl ?? preset.baseUrl).trim();
+        const preset = PROVIDER_PRESETS.tickerall;
+        const nextBaseUrl = String(brokerApi.baseUrl ?? preset.baseUrl).trim() || TICKERALL_BASE_URL;
         await assertSafeOutboundHttpsUrl(nextBaseUrl);
-
-        const nextClientApiUrl = String(brokerApi.clientApiUrl ?? preset.clientApiUrl ?? '').trim();
-        if (nextClientApiUrl) {
-          await assertSafeOutboundHttpsUrl(nextClientApiUrl);
-        }
 
         const nextDashboardUrl = validateSafeExternalOrRelativeUrl(
           String(brokerApi.dashboardUrl ?? preset.dashboardUrl),
           false
         );
 
-        const providerChanged = brokerApiConfig.provider !== provider;
-
         brokerApiConfig = {
           ...brokerApiConfig,
-          provider,
-          providerLabel: String(brokerApi.providerLabel || preset.providerLabel).trim().slice(0, 80),
+          provider: 'tickerall',
+          providerLabel: 'TickerAll Cloud API',
           dashboardUrl: nextDashboardUrl || preset.dashboardUrl,
           baseUrl: nextBaseUrl,
-          clientApiUrl: nextClientApiUrl,
-          accountsEndpoint: String(brokerApi.accountsEndpoint ?? preset.accountsEndpoint).trim() || preset.accountsEndpoint,
-          sessionsEndpoint: String(brokerApi.sessionsEndpoint ?? preset.sessionsEndpoint).trim() || preset.sessionsEndpoint,
-          positionsEndpoint: String(brokerApi.positionsEndpoint ?? preset.positionsEndpoint).trim() || preset.positionsEndpoint,
-          ordersEndpoint: String(brokerApi.ordersEndpoint ?? preset.ordersEndpoint).trim() || preset.ordersEndpoint,
-          authHeaderName: String(brokerApi.authHeaderName ?? preset.authHeaderName).trim() || preset.authHeaderName,
-          authPrefix: typeof brokerApi.authPrefix === 'string' ? brokerApi.authPrefix : preset.authPrefix,
+          accountsEndpoint: preset.accountsEndpoint,
+          sessionsEndpoint: preset.sessionsEndpoint,
+          positionsEndpoint: preset.positionsEndpoint,
+          ordersEndpoint: preset.ordersEndpoint,
+          authHeaderName: 'Authorization',
+          authPrefix: 'Bearer ',
           demoOnlyTesting: Boolean(brokerApi.demoOnlyTesting),
         };
-
-        if (providerChanged) {
-          mt5Accounts = [];
-          openPositions = [];
-          stopAllRobotsIfNoVerifiedAccount(
-            `Switched cloud broker API provider to ${brokerApiConfig.providerLabel}. Re-sync accounts to resume.`
-          );
-        }
       }
 
       if (clearApiKey === true) {
-        runtimeBrokerApiKey = '';
+        runtimeOverrideTickerAllKey = '';
       } else if (typeof apiKey === 'string' && apiKey.trim().length > 0) {
-        runtimeBrokerApiKey = apiKey.trim();
+        runtimeOverrideTickerAllKey = apiKey.trim();
       }
 
-      brokerApiConfig.hasApiKey = runtimeBrokerApiKey.length > 0;
-      brokerApiConfig.maskedApiKey = maskApiKey(runtimeBrokerApiKey);
+      const activeKey = getActiveTickerAllApiKey();
+      brokerApiConfig.hasApiKey = activeKey.length > 0;
+      brokerApiConfig.hasEnvApiKey = getEnvTickerAllApiKey().length > 0;
+      brokerApiConfig.maskedApiKey = maskApiKey(activeKey);
 
       if (mobileRelease && typeof mobileRelease === 'object') {
         const nextApkUrl = validateSafeExternalOrRelativeUrl(
@@ -674,8 +689,8 @@ async function startServer() {
       addLog({
         robotId: 'SYSTEM',
         level: 'info',
-        title: 'Admin API Configuration Updated',
-        message: `Active provider: ${brokerApiConfig.providerLabel} (${brokerApiConfig.baseUrl}) · Demo-only filter: ${brokerApiConfig.demoOnlyTesting ? 'ON' : 'OFF'}.`,
+        title: 'TickerAll Admin Config Updated',
+        message: `Endpoint: ${brokerApiConfig.baseUrl} · Demo-only filter: ${brokerApiConfig.demoOnlyTesting ? 'ON' : 'OFF'}.`,
       });
 
       res.json({
@@ -693,8 +708,11 @@ async function startServer() {
 
   app.post('/api/admin/test-connection', requireAdminAuth, async (req: Request, res: Response) => {
     const syncResult = await syncAllFromCloudProvider(false);
-    res.status(syncResult.ok ? 200 : 400).json({
+    const httpStatus = syncResult.ok ? 200 : syncResult.status >= 400 ? syncResult.status : 400;
+    res.status(httpStatus).json({
       success: syncResult.ok,
+      upstreamStatus: syncResult.status,
+      errorCode: syncResult.errorCode,
       latencyMs: syncResult.latencyMs,
       accountCount: syncResult.accounts.length,
       message: syncResult.message,
@@ -746,93 +764,118 @@ async function startServer() {
     res.json({ success: true, user: userProfile });
   });
 
-  // ==================== CLOUD MT5 ACCOUNTS (TICKERALL / METAAPI / CUSTOM API) ====================
+  // ==================== TICKERALL CLOUD MT4/MT5 ACCOUNTS ====================
   app.get('/api/mt5/accounts', (req: Request, res: Response) => {
     res.json({ success: true, accounts: mt5Accounts });
   });
 
   app.post('/api/mt5/accounts/sync-provider', async (req: Request, res: Response) => {
     const result = await syncAllFromCloudProvider(false);
-    res.status(result.ok ? 200 : 400).json({
+    const httpStatus = result.ok ? 200 : result.status >= 400 ? result.status : 400;
+    res.status(httpStatus).json({
       success: result.ok,
+      upstreamStatus: result.status,
+      errorCode: result.errorCode,
       accounts: result.accounts,
       positions: result.positions,
       latencyMs: result.latencyMs,
       message: result.message,
+      error: result.ok ? undefined : result.message,
     });
   });
 
   app.post('/api/mt5/accounts', async (req: Request, res: Response) => {
-    const { name, broker, login, password, server, accountType, currency, leverage, externalAccountId } = req.body || {};
-    const cleanExternalId = externalAccountId ? String(externalAccountId).trim() : '';
+    const { name, broker, platform, login, account, password, server, terminalType } = req.body || {};
 
-    if (!cleanExternalId && (!name || !broker || !login || !password || !server)) {
+    const rawServer = String(server || '').trim();
+    const rawLogin = String(login ?? account ?? '').trim();
+    const rawPassword = typeof password === 'string' ? password : '';
+    const resolvedPlatform: MTPlatform =
+      String(platform || broker || 'mt5').trim().toLowerCase() === 'mt4' ? 'mt4' : 'mt5';
+
+    // Validate required MT5/MT4 login fields before calling TickerAll
+    if (!rawServer) {
       return res.status(400).json({
         success: false,
-        error: 'Provide your broker login ID, trading password, and server name (or a Cloud Account ID from your provider dashboard).',
+        errorCode: 'MISSING_SERVER',
+        error: 'Exact MT5/MT4 broker server name is required (e.g. Deriv-Demo or Exness-MT5Trial14).',
       });
     }
 
-    const cleanLogin = login ? String(login).trim() : '';
-    if (cleanLogin && !/^\d{4,15}$/.test(cleanLogin)) {
+    if (!rawLogin) {
       return res.status(400).json({
         success: false,
-        error: 'Invalid MT5 Login ID. Enter a numeric MT5 account number (4-15 digits).',
+        errorCode: 'MISSING_ACCOUNT',
+        error: 'MT5/MT4 login number is required.',
       });
     }
 
-    const requestedType: 'DEMO' | 'LIVE' = accountType === 'LIVE' ? 'LIVE' : 'DEMO';
-    if (brokerApiConfig.demoOnlyTesting && requestedType === 'LIVE') {
+    if (!/^\d{4,15}$/.test(rawLogin)) {
       return res.status(400).json({
         success: false,
-        error: `Admin has Demo-Only Testing enabled for ${brokerApiConfig.providerLabel}. Connect a DEMO account or switch mode in Admin Console.`,
+        errorCode: 'INVALID_ACCOUNT_NUMBER',
+        error: 'MT5/MT4 login must be a numeric account number (4-15 digits). Do not enter a Cloud Account ID or TickerAll API key.',
       });
     }
 
-    const result = await connectBrokerAccountViaProvider(brokerApiConfig, runtimeBrokerApiKey, {
-      name: String(name || `${broker || brokerApiConfig.providerLabel} #${cleanLogin || cleanExternalId}`).trim(),
-      broker: String(broker || brokerApiConfig.providerLabel).trim(),
-      login: cleanLogin,
-      password: String(password || ''),
-      server: String(server || '').trim(),
-      accountType: requestedType,
-      currency: String(currency || 'USD'),
-      leverage: Number(leverage) || 100,
-      externalAccountId: cleanExternalId || undefined,
+    if (!rawPassword) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 'MISSING_PASSWORD',
+        error: 'MT5/MT4 trading password is required.',
+      });
+    }
+
+    const apiKey = getActiveTickerAllApiKey();
+    const result = await connectBrokerAccountViaProvider(brokerApiConfig, apiKey, {
+      name: name ? String(name).trim() : undefined,
+      brokerLabel: broker && !/^mt[45]$/i.test(String(broker).trim()) ? String(broker).trim() : undefined,
+      platform: resolvedPlatform,
+      login: rawLogin,
+      password: rawPassword,
+      server: rawServer,
+      terminalType: terminalType === 'WEB' || terminalType === 'CLIENT' ? terminalType : 'MOBILE',
     });
 
     if (!result.ok || !result.account) {
+      const httpStatus = result.status && result.status >= 400 && result.status < 600 ? result.status : 400;
       addLog({
         robotId: 'SYSTEM',
         level: 'error',
-        title: `${brokerApiConfig.providerLabel} Verification Failed`,
-        message: result.error || 'Could not verify broker account with cloud API.',
+        title: `TickerAll Session Failed (${httpStatus})`,
+        message: result.error || 'Could not establish MT5/MT4 broker session via TickerAll.',
       });
-      return res.status(400).json({
+      return res.status(httpStatus).json({
         success: false,
-        error: result.error || 'Could not verify broker account with cloud API.',
+        upstreamStatus: result.status,
+        errorCode: result.errorCode,
+        error: result.error || 'Could not establish MT5/MT4 broker session via TickerAll.',
       });
     }
 
-    const existingIdx = mt5Accounts.findIndex(
-      a =>
-        (result.account!.externalAccountId && a.externalAccountId === result.account!.externalAccountId) ||
-        (a.login === result.account!.login && a.server.toLowerCase() === result.account!.server.toLowerCase())
-    );
-    if (existingIdx >= 0) {
-      mt5Accounts[existingIdx] = result.account;
-    } else {
-      mt5Accounts.push(result.account);
+    upsertAccountRecord(result.account);
+    if (Array.isArray(result.positions)) {
+      replaceAccountPositions(result.account.id, result.positions);
+    }
+
+    // Align active mode when a DEMO account connects so dashboard immediately renders it
+    if (result.account.accountType === 'DEMO' && userProfile.activeTradingMode !== 'DEMO') {
+      userProfile.activeTradingMode = 'DEMO';
     }
 
     addLog({
       robotId: 'SYSTEM',
       level: 'info',
-      title: `Cloud Account Verified (${result.account.accountType})`,
-      message: `Connected #${result.account.login} (${result.account.broker}) via ${brokerApiConfig.providerLabel} | Balance: ${result.account.balance} ${result.account.currency}.`,
+      title: `TickerAll Session Connected (${result.account.accountType})`,
+      message: `Connected ${result.account.platform?.toUpperCase() || 'MT5'} #${result.account.login} on ${result.account.server} (ID: ${result.account.externalAccountId}) | Balance: ${result.account.balance} ${result.account.currency} | Equity: ${result.account.equity} ${result.account.currency}.`,
     });
 
-    res.json({ success: true, account: result.account });
+    res.json({
+      success: true,
+      account: result.account,
+      positions: result.positions || [],
+      session: result.session,
+    });
   });
 
   app.post('/api/mt5/accounts/:id/test', async (req: Request, res: Response) => {
@@ -840,60 +883,216 @@ async function startServer() {
     const account = mt5Accounts.find(a => a.id === id);
     if (!account) return res.status(404).json({ success: false, error: 'Account not found' });
 
-    const syncRes = await syncAllFromCloudProvider(true);
-    const refreshed = mt5Accounts.find(a => a.id === id || a.login === account.login) || account;
-    const isVerifiedOnline = isAccountVerifiedAndOnline(refreshed);
+    const apiKey = getActiveTickerAllApiKey();
+    if (!account.externalAccountId) {
+      return res.status(400).json({
+        success: false,
+        verified: false,
+        status: 'OFFLINE',
+        error: 'Account has no saved TickerAll accountId. Reconnect using your MT5 credentials.',
+      });
+    }
 
-    res.json({
-      success: isVerifiedOnline,
-      verified: Boolean(refreshed.brokerVerified),
-      pingMs: isVerifiedOnline ? syncRes.latencyMs || refreshed.pingMs : 0,
-      status: isVerifiedOnline ? 'ONLINE' : 'OFFLINE',
-      message: isVerifiedOnline
-        ? `${brokerApiConfig.providerLabel} verified #${refreshed.login} (${refreshed.accountType}) — Balance: ${refreshed.balance} ${refreshed.currency}.`
-        : syncRes.message || `Account #${refreshed.login} is offline on ${brokerApiConfig.providerLabel}.`,
+    const detail = await fetchTickerAllAccountDetail(brokerApiConfig, apiKey, account.externalAccountId, {
+      accountId: account.externalAccountId,
+      login: account.login,
+      server: account.server,
+      platform: account.platform,
+      brokerLabel: account.broker,
+      name: account.name,
+      isDemo: account.isDemo,
+    });
+
+    if (detail.ok && detail.account) {
+      upsertAccountRecord(detail.account);
+      replaceAccountPositions(detail.account.id, detail.positions);
+      const isVerifiedOnline = isAccountVerifiedAndOnline(detail.account);
+      return res.json({
+        success: isVerifiedOnline,
+        verified: Boolean(detail.account.brokerVerified),
+        pingMs: detail.latencyMs,
+        status: isVerifiedOnline ? 'ONLINE' : (detail.account.rawStatus || 'OFFLINE').toUpperCase(),
+        account: detail.account,
+        message: isVerifiedOnline
+          ? `TickerAll verified #${detail.account.login} (${detail.account.accountType}) — Balance: ${detail.account.balance} ${detail.account.currency}, Equity: ${detail.account.equity} ${detail.account.currency}.`
+          : `TickerAll status for #${detail.account.login}: ${detail.account.rawStatus || 'offline'}.`,
+      });
+    }
+
+    account.status = 'disconnected';
+    account.terminalOnline = false;
+    account.brokerVerified = false;
+    account.verificationError = detail.error;
+
+    return res.status(detail.status >= 400 ? detail.status : 400).json({
+      success: false,
+      verified: false,
+      upstreamStatus: detail.status,
+      errorCode: detail.errorCode,
+      requiresPassword: detail.errorCode === 'BROKER_ACCOUNT_NOT_HOT' || detail.status === 409,
+      pingMs: detail.latencyMs,
+      status: 'OFFLINE',
+      message: detail.error || `Account #${account.login} is offline on TickerAll.`,
+      error: detail.error || `Account #${account.login} is offline on TickerAll.`,
     });
   });
 
   app.post('/api/mt5/accounts/:id/connect', async (req: Request, res: Response) => {
     const { id } = req.params;
+    const { password } = req.body || {};
     const account = mt5Accounts.find(a => a.id === id);
     if (!account) return res.status(404).json({ success: false, error: 'Account not found' });
 
-    const syncRes = await syncAllFromCloudProvider(false);
-    const refreshed = mt5Accounts.find(a => a.id === id || a.login === account.login) || account;
-    const isVerified = isAccountVerifiedAndOnline(refreshed);
+    const apiKey = getActiveTickerAllApiKey();
 
-    res.json({
-      success: isVerified,
-      verified: isVerified,
-      account: refreshed,
-      message: syncRes.message,
+    // If user supplied MT5 trading password, re-establish session cleanly via POST /v1/sessions
+    if (typeof password === 'string' && password.length > 0) {
+      const reconnectRes = await connectBrokerAccountViaProvider(brokerApiConfig, apiKey, {
+        name: account.name,
+        brokerLabel: account.broker,
+        platform: account.platform || 'mt5',
+        login: account.login,
+        password,
+        server: account.server,
+        terminalType: 'MOBILE',
+      });
+
+      if (!reconnectRes.ok || !reconnectRes.account) {
+        const httpStatus = reconnectRes.status && reconnectRes.status >= 400 ? reconnectRes.status : 400;
+        addLog({
+          robotId: 'SYSTEM',
+          level: 'error',
+          title: `Session Reconnect Failed (${httpStatus})`,
+          message: reconnectRes.error || `Failed to reconnect #${account.login}.`,
+        });
+        return res.status(httpStatus).json({
+          success: false,
+          verified: false,
+          upstreamStatus: reconnectRes.status,
+          errorCode: reconnectRes.errorCode,
+          error: reconnectRes.error,
+          message: reconnectRes.error,
+        });
+      }
+
+      upsertAccountRecord(reconnectRes.account);
+      if (Array.isArray(reconnectRes.positions)) {
+        replaceAccountPositions(reconnectRes.account.id, reconnectRes.positions);
+      }
+
+      addLog({
+        robotId: 'SYSTEM',
+        level: 'info',
+        title: `Session Reconnected (${reconnectRes.account.accountType})`,
+        message: `Reconnected #${reconnectRes.account.login} on ${reconnectRes.account.server} | Balance: ${reconnectRes.account.balance} ${reconnectRes.account.currency}.`,
+      });
+
+      return res.json({
+        success: true,
+        verified: isAccountVerifiedAndOnline(reconnectRes.account),
+        account: reconnectRes.account,
+        positions: reconnectRes.positions || [],
+        message: `Reconnected #${reconnectRes.account.login} via TickerAll (Balance: ${reconnectRes.account.balance} ${reconnectRes.account.currency}).`,
+      });
+    }
+
+    // Otherwise check live status on GET /v1/accounts/{accountId}
+    if (!account.externalAccountId) {
+      return res.status(409).json({
+        success: false,
+        verified: false,
+        requiresPassword: true,
+        errorCode: 'RECONNECT_CREDENTIALS_REQUIRED',
+        error: 'Enter your MT5 trading password to establish a TickerAll session.',
+        message: 'Enter your MT5 trading password to establish a TickerAll session.',
+      });
+    }
+
+    const detail = await fetchTickerAllAccountDetail(brokerApiConfig, apiKey, account.externalAccountId, {
+      accountId: account.externalAccountId,
+      login: account.login,
+      server: account.server,
+      platform: account.platform,
+      brokerLabel: account.broker,
+      name: account.name,
+      isDemo: account.isDemo,
+    });
+
+    if (detail.ok && detail.account && isAccountVerifiedAndOnline(detail.account)) {
+      upsertAccountRecord(detail.account);
+      replaceAccountPositions(detail.account.id, detail.positions);
+      return res.json({
+        success: true,
+        verified: true,
+        account: detail.account,
+        positions: detail.positions,
+        message: `Synced #${detail.account.login} via TickerAll — Balance: ${detail.account.balance} ${detail.account.currency}, Equity: ${detail.account.equity} ${detail.account.currency}.`,
+      });
+    }
+
+    const isCooledOrOffline =
+      detail.status === 409 ||
+      detail.errorCode === 'BROKER_ACCOUNT_NOT_HOT' ||
+      (detail.ok && detail.account && !isAccountVerifiedAndOnline(detail.account));
+
+    if (detail.ok && detail.account) {
+      upsertAccountRecord(detail.account);
+    }
+
+    const errMessage =
+      detail.error ||
+      `TickerAll session for #${account.login} is currently offline. Enter your MT5 trading password to reconnect.`;
+
+    return res.status(isCooledOrOffline ? 409 : detail.status >= 400 ? detail.status : 400).json({
+      success: false,
+      verified: false,
+      requiresPassword: isCooledOrOffline,
+      upstreamStatus: detail.status,
+      errorCode: detail.errorCode || (isCooledOrOffline ? 'BROKER_ACCOUNT_NOT_HOT' : undefined),
+      account: detail.account || account,
+      error: errMessage,
+      message: errMessage,
     });
   });
 
-  app.post('/api/mt5/accounts/:id/disconnect', (req: Request, res: Response) => {
+  app.post('/api/mt5/accounts/:id/disconnect', async (req: Request, res: Response) => {
     const { id } = req.params;
     const account = mt5Accounts.find(a => a.id === id);
     if (!account) return res.status(404).json({ success: false, error: 'Account not found' });
 
+    const apiKey = getActiveTickerAllApiKey();
+    if (apiKey && account.externalAccountId) {
+      await disconnectTickerAllSession(brokerApiConfig, apiKey, account.externalAccountId);
+    }
+
     account.status = 'disconnected';
+    account.rawStatus = 'offline';
+    account.hot = false;
     account.terminalOnline = false;
+    account.brokerVerified = false;
+    account.verificationStatus = 'unverified';
+    account.verificationError = 'Session disconnected by user. Reconnect with your MT5 password to resume.';
 
     addLog({
       robotId: 'SYSTEM',
       level: 'alert',
-      title: 'Cloud Account Disconnected',
-      message: `Account #${account.login} was disconnected by user.`,
+      title: 'TickerAll Session Disconnected',
+      message: `Disconnected #${account.login} (${account.server}) via DELETE /v1/sessions/${account.externalAccountId || ''}.`,
     });
 
-    stopAllRobotsIfNoVerifiedAccount('Stopped active robots because the connected cloud broker account was disconnected.');
+    stopAllRobotsIfNoVerifiedAccount('Stopped active robots because the connected TickerAll MT5 session was disconnected.');
     res.json({ success: true, account, robots: tradingRobots });
   });
 
-  app.delete('/api/mt5/accounts/:id', (req: Request, res: Response) => {
+  app.delete('/api/mt5/accounts/:id', async (req: Request, res: Response) => {
     const { id } = req.params;
     const target = mt5Accounts.find(a => a.id === id);
+    if (target?.externalAccountId) {
+      const apiKey = getActiveTickerAllApiKey();
+      if (apiKey) {
+        await disconnectTickerAllSession(brokerApiConfig, apiKey, target.externalAccountId).catch(() => {});
+      }
+    }
     mt5Accounts = mt5Accounts.filter(a => a.id !== id);
     if (target) {
       openPositions = openPositions.filter(p => p.accountId !== target.id);
@@ -930,9 +1129,9 @@ async function startServer() {
 
       if (verifiedConnected.length === 0) {
         robot.status = 'stopped';
-        const errorMsg = !runtimeBrokerApiKey
-          ? `Cannot start: Configure your ${brokerApiConfig.providerLabel} API key in the Admin Console and sync a verified Demo or Live account first.`
-          : `Cannot start: No verified online account found on ${brokerApiConfig.providerLabel}. Sync or connect a real Demo/Live broker account first.`;
+        const errorMsg = !getActiveTickerAllApiKey()
+          ? `Cannot start: Configure TICKERALL_API_KEY in Secrets (or Admin Console) and connect a verified Demo or Live MT4/MT5 account first.`
+          : `Cannot start: No verified online account found on ${brokerApiConfig.providerLabel}. Connect or sync a real Demo/Live MT4/MT5 broker account first.`;
 
         addLog({
           robotId: robot.id,
@@ -1044,9 +1243,15 @@ async function startServer() {
       });
     }
 
-    const result = await closePositionViaProvider(brokerApiConfig, runtimeBrokerApiKey, targetAccount, pos);
+    const result = await closePositionViaProvider(brokerApiConfig, getActiveTickerAllApiKey(), targetAccount, pos);
     if (!result.ok) {
-      return res.status(400).json({ success: false, error: result.error });
+      const httpStatus = result.status && result.status >= 400 ? result.status : 400;
+      return res.status(httpStatus).json({
+        success: false,
+        upstreamStatus: result.status,
+        errorCode: result.errorCode,
+        error: result.error,
+      });
     }
 
     openPositions = openPositions.filter(p => p.ticket !== ticket);
@@ -1072,10 +1277,11 @@ async function startServer() {
     }
 
     let closedCount = 0;
+    const apiKey = getActiveTickerAllApiKey();
     for (const pos of [...openPositions]) {
       const acc = activeOnline.find(a => a.id === pos.accountId) || activeOnline[0];
       if (!acc) continue;
-      const result = await closePositionViaProvider(brokerApiConfig, runtimeBrokerApiKey, acc, pos);
+      const result = await closePositionViaProvider(brokerApiConfig, apiKey, acc, pos);
       if (result.ok) {
         closedCount += 1;
         openPositions = openPositions.filter(p => p.ticket !== pos.ticket);
@@ -1108,9 +1314,15 @@ async function startServer() {
 
     const nextSl = sl !== undefined ? Number(sl) : pos.sl;
     const nextTp = tp !== undefined ? Number(tp) : pos.tp;
-    const result = await modifyPositionViaProvider(brokerApiConfig, runtimeBrokerApiKey, targetAccount, pos, nextSl, nextTp);
+    const result = await modifyPositionViaProvider(brokerApiConfig, getActiveTickerAllApiKey(), targetAccount, pos, nextSl, nextTp);
     if (!result.ok) {
-      return res.status(400).json({ success: false, error: result.error });
+      const httpStatus = result.status && result.status >= 400 ? result.status : 400;
+      return res.status(httpStatus).json({
+        success: false,
+        upstreamStatus: result.status,
+        errorCode: result.errorCode,
+        error: result.error,
+      });
     }
 
     pos.sl = nextSl;

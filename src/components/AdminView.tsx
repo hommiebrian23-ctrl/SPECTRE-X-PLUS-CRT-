@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useTrading } from '../context/TradingContext.tsx';
-import type { BrokerApiConfig, BrokerApiProvider, MobileReleaseConfig } from '../types/index.ts';
+import type { BrokerApiConfig, MobileReleaseConfig } from '../types/index.ts';
 import {
   Shield,
   Lock,
@@ -20,32 +20,6 @@ import {
   EyeOff,
 } from 'lucide-react';
 
-const PROVIDER_CARDS: {
-  id: BrokerApiProvider;
-  title: string;
-  subtitle: string;
-  badge: string;
-}[] = [
-  {
-    id: 'tickerall',
-    title: 'TickerAll API',
-    subtitle: 'tickerall.com/dashboard/accounts · Hosted MT4/MT5 Cloud',
-    badge: 'DEFAULT',
-  },
-  {
-    id: 'metaapi',
-    title: 'MetaApi Cloud',
-    subtitle: 'app.metaapi.cloud · Provisioning + Client REST',
-    badge: 'CLOUD MT5',
-  },
-  {
-    id: 'custom',
-    title: 'Custom REST API',
-    subtitle: 'Any external HTTPS broker API endpoint & header',
-    badge: 'FLEXIBLE',
-  },
-];
-
 export const AdminView: React.FC = () => {
   const { adminToken, setAdminToken, refreshAllData, refreshPublicConfig, showToast, setIsApkPopupOpen } = useTrading();
 
@@ -57,7 +31,6 @@ export const AdminView: React.FC = () => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
-  const [presets, setPresets] = useState<Record<BrokerApiProvider, Partial<BrokerApiConfig>> | null>(null);
   const [brokerApi, setBrokerApi] = useState<BrokerApiConfig | null>(null);
   const [mobileRelease, setMobileRelease] = useState<MobileReleaseConfig>({
     apkDownloadUrl: '',
@@ -108,7 +81,6 @@ export const AdminView: React.FC = () => {
     if (d.success) {
       setBrokerApi(d.brokerApi);
       setMobileRelease(d.mobileRelease);
-      if (d.presets) setPresets(d.presets);
     }
   };
 
@@ -191,26 +163,6 @@ export const AdminView: React.FC = () => {
     showToast('Admin session locked');
   };
 
-  const handleSelectProvider = (provider: BrokerApiProvider) => {
-    if (!brokerApi) return;
-    const preset = presets?.[provider];
-    setBrokerApi({
-      ...brokerApi,
-      provider,
-      providerLabel: preset?.providerLabel || brokerApi.providerLabel,
-      dashboardUrl: preset?.dashboardUrl || brokerApi.dashboardUrl,
-      baseUrl: preset?.baseUrl || brokerApi.baseUrl,
-      clientApiUrl: preset?.clientApiUrl || '',
-      accountsEndpoint: preset?.accountsEndpoint || brokerApi.accountsEndpoint,
-      sessionsEndpoint: preset?.sessionsEndpoint || brokerApi.sessionsEndpoint,
-      positionsEndpoint: preset?.positionsEndpoint || brokerApi.positionsEndpoint,
-      ordersEndpoint: preset?.ordersEndpoint || brokerApi.ordersEndpoint,
-      authHeaderName: preset?.authHeaderName || brokerApi.authHeaderName,
-      authPrefix: preset?.authPrefix ?? brokerApi.authPrefix,
-    });
-    setTestResult(null);
-  };
-
   const handleSaveConfig = async (clearKey = false) => {
     if (!adminToken || !brokerApi) return;
     setSaving(true);
@@ -270,7 +222,7 @@ export const AdminView: React.FC = () => {
       if (d.brokerApi) setBrokerApi(d.brokerApi);
       setTestResult({
         ok: Boolean(d.success),
-        message: d.message || (d.success ? 'Connected successfully' : 'Connection failed'),
+        message: d.message || d.error || (d.success ? 'Connected successfully' : `Connection failed (HTTP ${res.status})`),
         latencyMs: d.latencyMs,
       });
       await refreshAllData();
@@ -416,7 +368,7 @@ export const AdminView: React.FC = () => {
             Admin Control Center
           </h1>
           <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
-            Switch cloud broker API providers (TickerAll, MetaApi, Custom API) &amp; manage GitHub Mobile APK distribution.
+            Manage TickerAll Cloud API (MT4/MT5) connection &amp; GitHub Mobile APK distribution.
           </p>
         </div>
 
@@ -466,48 +418,38 @@ export const AdminView: React.FC = () => {
           })()}
         </div>
 
-        {/* Provider Selector Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {PROVIDER_CARDS.map(card => {
-            const active = brokerApi.provider === card.id;
-            return (
-              <button
-                key={card.id}
-                type="button"
-                onClick={() => handleSelectProvider(card.id)}
-                className={`text-left p-4 rounded-2xl border transition-all ${
-                  active
-                    ? 'bg-[var(--accent-color)]/10 dark:bg-[var(--accent-color)]/15 border-[var(--accent-color)] glow-accent-subtle'
-                    : 'bg-slate-50 dark:bg-zinc-900/70 border-[#E2E8F0] dark:border-white/10 hover:border-slate-300 dark:hover:border-white/25'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-sm font-black text-[#0F172A] dark:text-white uppercase">{card.title}</span>
-                  <span
-                    className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded ${
-                      active
-                        ? 'bg-[var(--accent-color)] text-white'
-                        : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'
-                    }`}
-                  >
-                    {card.badge}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-zinc-400 leading-snug">{card.subtitle}</p>
-              </button>
-            );
-          })}
+        {/* Active Provider Overview Card */}
+        <div className="p-4 rounded-2xl bg-[var(--accent-color)]/10 dark:bg-[var(--accent-color)]/15 border border-[var(--accent-color)]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 mb-1">
+              <span className="text-sm font-black text-[#0F172A] dark:text-white uppercase">
+                TickerAll Cloud API
+              </span>
+              <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-[var(--accent-color)] text-white">
+                OFFICIAL MT4 / MT5
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-zinc-300 leading-snug">
+              Base URL: <code className="font-mono font-semibold">https://api.tickerall.com</code> · Sessions:{' '}
+              <code className="font-mono font-semibold">POST /v1/sessions</code> (MOBILE terminal) · Accounts:{' '}
+              <code className="font-mono font-semibold">GET /v1/accounts</code>
+            </p>
+          </div>
+          <span className="text-[10px] font-mono font-bold uppercase px-2.5 py-1 rounded-lg bg-white/80 dark:bg-black/50 border border-[#E2E8F0] dark:border-white/10 text-slate-700 dark:text-zinc-300 self-start sm:self-center shrink-0">
+            Backend Proxy Only
+          </span>
         </div>
 
-        {/* Provider Endpoints & Key Configuration */}
+        {/* Provider Endpoints Configuration */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
           <div>
-            <label className="text-slate-600 dark:text-zinc-400 block mb-1">Provider Display Name</label>
+            <label className="text-slate-600 dark:text-zinc-400 block mb-1">REST API Base URL (HTTPS only)</label>
             <input
-              type="text"
-              value={brokerApi.providerLabel}
-              onChange={e => setBrokerApi({ ...brokerApi, providerLabel: e.target.value })}
-              className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white outline-none focus:border-[var(--accent-color)]"
+              type="url"
+              value={brokerApi.baseUrl}
+              onChange={e => setBrokerApi({ ...brokerApi, baseUrl: e.target.value })}
+              placeholder="https://api.tickerall.com"
+              className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
             />
           </div>
 
@@ -523,72 +465,25 @@ export const AdminView: React.FC = () => {
           </div>
 
           <div>
-            <label className="text-slate-600 dark:text-zinc-400 block mb-1">REST API Base URL (HTTPS only)</label>
-            <input
-              type="url"
-              value={brokerApi.baseUrl}
-              onChange={e => setBrokerApi({ ...brokerApi, baseUrl: e.target.value })}
-              placeholder="https://api.tickerall.com"
-              className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
-            />
-          </div>
-
-          {brokerApi.provider === 'metaapi' ? (
-            <div>
-              <label className="text-slate-600 dark:text-zinc-400 block mb-1">MetaApi Client Region URL</label>
-              <input
-                type="url"
-                value={brokerApi.clientApiUrl || ''}
-                onChange={e => setBrokerApi({ ...brokerApi, clientApiUrl: e.target.value })}
-                placeholder="https://mt-client-api-v1.london.agiliumtrade.ai"
-                className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
-              />
-            </div>
-          ) : (
-            <div>
-              <label className="text-slate-600 dark:text-zinc-400 block mb-1">Accounts Endpoint Path</label>
-              <input
-                type="text"
-                value={brokerApi.accountsEndpoint}
-                onChange={e => setBrokerApi({ ...brokerApi, accountsEndpoint: e.target.value })}
-                placeholder="/v1/accounts"
-                className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
-              />
-            </div>
-          )}
-
-          <div>
-            <label className="text-slate-600 dark:text-zinc-400 block mb-1">Positions Endpoint Path</label>
+            <label className="text-slate-600 dark:text-zinc-400 block mb-1">Sessions Endpoint Path</label>
             <input
               type="text"
-              value={brokerApi.positionsEndpoint}
-              onChange={e => setBrokerApi({ ...brokerApi, positionsEndpoint: e.target.value })}
-              placeholder="/v1/accounts/{accountId}/positions"
+              value={brokerApi.sessionsEndpoint}
+              onChange={e => setBrokerApi({ ...brokerApi, sessionsEndpoint: e.target.value })}
+              placeholder="/v1/sessions"
               className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="text-slate-600 dark:text-zinc-400 block mb-1">Auth Header</label>
-              <input
-                type="text"
-                value={brokerApi.authHeaderName}
-                onChange={e => setBrokerApi({ ...brokerApi, authHeaderName: e.target.value })}
-                placeholder="Authorization"
-                className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none"
-              />
-            </div>
-            <div>
-              <label className="text-slate-600 dark:text-zinc-400 block mb-1">Header Prefix</label>
-              <input
-                type="text"
-                value={brokerApi.authPrefix}
-                onChange={e => setBrokerApi({ ...brokerApi, authPrefix: e.target.value })}
-                placeholder="Bearer "
-                className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none"
-              />
-            </div>
+          <div>
+            <label className="text-slate-600 dark:text-zinc-400 block mb-1">Accounts Endpoint Path</label>
+            <input
+              type="text"
+              value={brokerApi.accountsEndpoint}
+              onChange={e => setBrokerApi({ ...brokerApi, accountsEndpoint: e.target.value })}
+              placeholder="/v1/accounts"
+              className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
+            />
           </div>
         </div>
 
@@ -597,11 +492,14 @@ export const AdminView: React.FC = () => {
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Key className="w-4 h-4 text-[var(--accent-color)]" />
-              <span className="font-bold text-[#0F172A] dark:text-white uppercase">Server-Side API Key / Token</span>
+              <span className="font-bold text-[#0F172A] dark:text-white uppercase">
+                Backend Secret: TICKERALL_API_KEY
+              </span>
             </div>
             {brokerApi.hasApiKey ? (
               <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-400 font-mono text-[11px]">
-                Configured: {brokerApi.maskedApiKey}
+                {brokerApi.hasEnvApiKey ? 'Env Secret Active: ' : 'Runtime Key Active: '}
+                {brokerApi.maskedApiKey}
               </span>
             ) : (
               <span className="px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-300 font-mono text-[11px]">
@@ -610,19 +508,17 @@ export const AdminView: React.FC = () => {
             )}
           </div>
 
+          <p className="text-[11px] text-slate-600 dark:text-zinc-400 leading-relaxed">
+            Recommended: set <code className="font-mono text-[#0F172A] dark:text-zinc-200 font-semibold">TICKERALL_API_KEY</code> in your server environment secrets so it persists across restarts and never appears in browser JS, APK builds, or GitHub. You can also test a server-memory key below:
+          </p>
+
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <input
                 type={showApiKey ? 'text' : 'password'}
                 value={apiKeyInput}
                 onChange={e => setApiKeyInput(e.target.value)}
-                placeholder={
-                  brokerApi.provider === 'tickerall'
-                    ? 'Paste TickerAll API key (e.g. cf_api_...)'
-                    : brokerApi.provider === 'metaapi'
-                      ? 'Paste MetaApi auth-token'
-                      : 'Paste provider API key / bearer token'
-                }
+                placeholder="Optional server-side TickerAll API key override"
                 className="w-full bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl pl-3 pr-10 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
               />
               <button
@@ -634,12 +530,12 @@ export const AdminView: React.FC = () => {
                 {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
-            {brokerApi.hasApiKey && (
+            {brokerApi.hasApiKey && !brokerApi.hasEnvApiKey && (
               <button
                 type="button"
                 onClick={() => handleSaveConfig(true)}
                 className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/60 hover:bg-red-100 dark:hover:bg-red-900 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 font-semibold flex items-center gap-1"
-                title="Clear stored API key"
+                title="Clear runtime API key"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Clear
