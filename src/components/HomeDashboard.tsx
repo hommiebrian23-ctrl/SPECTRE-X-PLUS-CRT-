@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { LotSizeControl } from './LotSizeControl.tsx';
+import { ExecutionDebugConsole } from './ExecutionDebugConsole.tsx';
 import {
   Trash2,
   Play,
@@ -14,6 +15,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   FlaskConical,
+  Flame,
 } from 'lucide-react';
 
 export const HomeDashboard: React.FC = () => {
@@ -32,8 +34,10 @@ export const HomeDashboard: React.FC = () => {
     openRobotSettings,
     openRobotBacktest,
     updateRobotLotSize,
+    updateRobotSensitivity,
     riskSettings,
     positions,
+    pendingOrders,
     logs,
     setActiveTab,
     publicConfig,
@@ -172,8 +176,8 @@ export const HomeDashboard: React.FC = () => {
         </button>
       </div>
 
-      {/* Quick Lot Size & Backtest Strip for Active Robot */}
-      <div className="bg-white dark:bg-[#0e1017]/90 border border-[#E2E8F0] dark:border-white/10 rounded-2xl p-3.5 mb-5 shadow-sm dark:shadow-none">
+      {/* Quick Lot Size, Sensitivity Mode & Backtest Strip for Active Robot */}
+      <div className="bg-white dark:bg-[#0e1017]/90 border border-[#E2E8F0] dark:border-white/10 rounded-2xl p-3.5 mb-5 shadow-sm dark:shadow-none space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-end gap-3">
           <div className="flex-1">
             <LotSizeControl
@@ -195,6 +199,38 @@ export const HomeDashboard: React.FC = () => {
             <FlaskConical className="w-4 h-4 text-[var(--accent-color)]" />
             Backtest
           </button>
+        </div>
+
+        {/* Signal Sensitivity / Scalping Mode Quick Toggle */}
+        <div className="pt-2.5 border-t border-[#E2E8F0] dark:border-white/5 flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <Flame className="w-3.5 h-3.5 text-amber-500" />
+            Signal Sensitivity / Scalping Mode
+          </span>
+          <div className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10">
+            <button
+              type="button"
+              onClick={() => void updateRobotSensitivity(selectedRobot.id, 'normal')}
+              className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase transition-colors ${
+                (selectedRobot.settings.signalSensitivity || 'normal') === 'normal'
+                  ? 'bg-white dark:bg-zinc-800 text-[#0F172A] dark:text-white shadow-sm'
+                  : 'text-slate-500 dark:text-zinc-400 hover:text-[#0F172A] dark:hover:text-white'
+              }`}
+            >
+              Normal
+            </button>
+            <button
+              type="button"
+              onClick={() => void updateRobotSensitivity(selectedRobot.id, 'aggressive')}
+              className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase transition-colors ${
+                selectedRobot.settings.signalSensitivity === 'aggressive'
+                  ? 'bg-amber-500 text-black shadow-sm'
+                  : 'text-slate-500 dark:text-zinc-400 hover:text-[#0F172A] dark:hover:text-white'
+              }`}
+            >
+              Aggressive (Scalp)
+            </button>
+          </div>
         </div>
       </div>
 
@@ -469,8 +505,15 @@ export const HomeDashboard: React.FC = () => {
           )}
         </div>
 
-        <div className="mt-3 pt-2.5 border-t border-[#E2E8F0] dark:border-white/5 flex items-center justify-between text-[11px]">
-          <span className="text-slate-500 dark:text-zinc-500">Active Positions: <strong className="text-[#0F172A] dark:text-white font-mono">{positions.length}</strong></span>
+        <div className="mt-3 pt-2.5 border-t border-[#E2E8F0] dark:border-white/5 flex items-center justify-between text-[11px] flex-wrap gap-2">
+          <div className="flex items-center gap-3">
+            <span className="text-slate-500 dark:text-zinc-500">
+              Active Positions: <strong className="text-[#0F172A] dark:text-white font-mono">{positions.length}</strong>
+            </span>
+            <span className="text-slate-500 dark:text-zinc-500">
+              Pending Orders: <strong className="text-cyan-700 dark:text-cyan-400 font-mono">{pendingOrders.length}</strong>
+            </span>
+          </div>
           <button 
             onClick={() => setActiveTab('metatrader')}
             className="text-[var(--accent-color)] font-semibold hover:underline flex items-center gap-1"
@@ -478,6 +521,11 @@ export const HomeDashboard: React.FC = () => {
             Open Live Monitor <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
+      </div>
+
+      {/* Real-Time Execution Debug Console & Demo Test Order Bar */}
+      <div className="mt-4">
+        <ExecutionDebugConsole />
       </div>
     </div>
   );

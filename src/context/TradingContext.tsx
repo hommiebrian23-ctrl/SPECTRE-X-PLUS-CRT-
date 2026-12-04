@@ -4,9 +4,11 @@ import type {
   MT5Account,
   TradingRobot,
   Position,
+  PendingOrder,
   TradeRecord,
   RiskManagementSettings,
   RobotLogEntry,
+  ExecutionDebugEvent,
   AccentTheme,
   ThemeMode,
   ThemeSettings,
@@ -106,21 +108,31 @@ interface TradingContextType {
   clearStartError: () => void;
   updateRobotSettings: (id: RobotId, settings: any) => Promise<void>;
   updateRobotLotSize: (id: RobotId, fixedLot: number, switchToFixed?: boolean) => Promise<void>;
+  updateRobotSensitivity: (id: RobotId, sensitivity: 'normal' | 'aggressive') => Promise<void>;
   updateRobotSymbols: (id: RobotId, symbols: string[]) => Promise<void>;
   evaluateRobotNow: (id: RobotId) => Promise<void>;
   deleteRobot: (id: RobotId) => void;
 
   positions: Position[];
+  pendingOrders: PendingOrder[];
   tradeHistory: TradeRecord[];
   closePosition: (ticket: number) => Promise<void>;
   closeAllPositions: () => Promise<void>;
   modifyPosition: (ticket: number, sl?: number, tp?: number) => Promise<void>;
+  cancelPendingOrder: (ticket: number) => Promise<void>;
 
   riskSettings: RiskManagementSettings;
   updateRiskSettings: (settings: Partial<RiskManagementSettings>) => Promise<void>;
   resetDailyRisk: () => Promise<void>;
 
   logs: RobotLogEntry[];
+  debugEvents: ExecutionDebugEvent[];
+  clearDebugEvents: () => Promise<void>;
+  sendTestOrder: (
+    mode: 'market_buy' | 'limit_order',
+    symbol?: string,
+    volume?: number
+  ) => Promise<{ ok: boolean; error?: string; ticket?: number; orderId?: string }>;
   unreadAlertCount: number;
   clearAlertCount: () => void;
 
@@ -209,8 +221,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [robots, setRobots] = useState<TradingRobot[]>([]);
   const [selectedRobotId, setSelectedRobotIdState] = useState<RobotId>('crt_ai');
   const [positions, setPositions] = useState<Position[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
   const [tradeHistory, setTradeHistory] = useState<TradeRecord[]>([]);
   const [logs, setLogs] = useState<RobotLogEntry[]>([]);
+  const [debugEvents, setDebugEvents] = useState<ExecutionDebugEvent[]>([]);
   const [unreadAlertCount, setUnreadAlertCount] = useState<number>(0);
   const [symbols, setSymbols] = useState<MarketSymbol[]>(DEFAULT_SYMBOL_TEMPLATES);
   const [isResyncingSymbols, setIsResyncingSymbols] = useState<boolean>(false);
@@ -334,14 +348,16 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const refreshAllData = async () => {
     try {
-      const [cfgRes, uRes, aRes, rRes, pRes, repRes, lRes, rkRes, symRes] = await Promise.all([
+      const [cfgRes, uRes, aRes, rRes, pRes, poRes, repRes, lRes, dbgRes, rkRes, symRes] = await Promise.all([
         safeFetchJson('/api/public/app-config'),
         safeFetchJson('/api/auth/me'),
         safeFetchJson('/api/mt5/accounts'),
         safeFetchJson('/api/mt5/robots'),
         safeFetchJson('/api/mt5/positions'),
+        safeFetchJson('/api/mt5/pending-orders'),
         safeFetchJson('/api/mt5/reports'),
         safeFetchJson('/api/mt5/logs'),
+        safeFetchJson('/api/mt5/debug-console?limit=120'),
         safeFetchJson('/api/mt5/risk'),
         safeFetchJson('/api/mt5/symbols'),
       ]);
@@ -389,8 +405,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         setRobots(loadedRobots);
       }
       if (pRes?.success) setPositions(pRes.positions);
+      if (poRes?.success && Array.isArray(poRes.pendingOrders)) setPendingOrders(poRes.pendingOrders);
       if (repRes?.success) setTradeHistory(repRes.history);
       if (lRes?.success) setLogs(lRes.logs);
+      if (dbgRes?.success && Array.isArray(dbgRes.events)) setDebugEvents(dbgRes.events);
       if (rkRes?.success) setRiskSettingsState(rkRes.riskSettings);
       if (symRes?.success && symRes.symbols?.length > 0) mergeSymbols(symRes.symbols);
     } catch (err) {
@@ -402,18 +420,21 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     refreshAllData();
     const interval = setInterval(async () => {
       try {
-        const [cfgRes, pRes, aRes, rRes, lRes, symRes, repRes, rkRes] = await Promise.all([
+        const [cfgRes, pRes, poRes, aRes, rRes, lRes, dbgRes, symRes, repRes, rkRes] = await Promise.all([
           safeFetchJson('/api/public/app-config'),
           safeFetchJson('/api/mt5/positions'),
+          safeFetchJson('/api/mt5/pending-orders'),
           safeFetchJson('/api/mt5/accounts'),
           safeFetchJson('/api/mt5/robots'),
           safeFetchJson('/api/mt5/logs'),
+          safeFetchJson('/api/mt5/debug-console?limit=120'),
           safeFetchJson('/api/mt5/symbols'),
           safeFetchJson('/api/mt5/reports'),
           safeFetchJson('/api/mt5/risk'),
         ]);
         if (cfgRes?.success && cfgRes.config) setPublicConfig(cfgRes.config);
         if (pRes?.success) setPositions(pRes.positions);
+        if (poRes?.success && Array.isArray(poRes.pendingOrders)) setPendingOrders(poRes.pendingOrders);
         if (aRes?.success) {
           setAccounts(aRes.accounts);
           syncAccountSelection(aRes.accounts);
@@ -423,13 +444,14 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         }
         if (rRes?.success) setRobots(rRes.robots);
         if (lRes?.success) setLogs(lRes.logs);
+        if (dbgRes?.success && Array.isArray(dbgRes.events)) setDebugEvents(dbgRes.events);
         if (symRes?.success && symRes.symbols?.length > 0) mergeSymbols(symRes.symbols);
         if (repRes?.success) setTradeHistory(repRes.history);
         if (rkRes?.success) setRiskSettingsState(rkRes.riskSettings);
       } catch {
         // Silent catch for background poll
       }
-    }, 4000);
+    }, 2500);
 
     return () => clearInterval(interval);
   }, []);
@@ -721,6 +743,31 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
   };
 
+  const updateRobotSensitivity = async (id: RobotId, sensitivity: 'normal' | 'aggressive') => {
+    const patch = { signalSensitivity: sensitivity };
+    writePersistedRobotSettings(id, patch);
+    setRobots(prev =>
+      prev.map(r => (r.id === id ? { ...r, settings: { ...r.settings, ...patch } } : r))
+    );
+    try {
+      const res = await fetch(`/api/mt5/robots/${id}/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: patch }),
+      });
+      const d = await res.json();
+      if (d.success && d.robot) {
+        writePersistedRobotSettings(id, d.robot.settings);
+        setRobots(prev => prev.map(r => (r.id === id ? d.robot : r)));
+        showToast(
+          `${d.robot.displayName}: ${sensitivity === 'aggressive' ? 'Aggressive Scalping' : 'Normal'} mode active`
+        );
+      }
+    } catch {
+      showToast('Saved sensitivity locally — server sync retrying');
+    }
+  };
+
   const evaluateRobotNow = async (id: RobotId) => {
     try {
       const res = await fetch(`/api/mt5/robots/${id}/evaluate`, { method: 'POST' });
@@ -807,6 +854,73 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       }
     } catch {
       showToast('Failed to modify position');
+    }
+  };
+
+  const cancelPendingOrder = async (ticket: number) => {
+    try {
+      const res = await fetch(`/api/mt5/pending-orders/${ticket}`, { method: 'DELETE' });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.success) {
+        setPendingOrders(prev => prev.filter(o => o.ticket !== ticket));
+        showToast(`Pending order #${ticket} cancelled`);
+        refreshAllData();
+      } else {
+        showToast(d.error || 'Failed to cancel pending order');
+      }
+    } catch {
+      showToast('Error cancelling pending order');
+    }
+  };
+
+  const clearDebugEvents = async () => {
+    setDebugEvents([]);
+    try {
+      await fetch('/api/mt5/debug-console', { method: 'DELETE' });
+    } catch {
+      // Local state already cleared
+    }
+  };
+
+  const sendTestOrder = async (
+    mode: 'market_buy' | 'limit_order',
+    symbol?: string,
+    volume = 0.01
+  ): Promise<{ ok: boolean; error?: string; ticket?: number; orderId?: string }> => {
+    try {
+      const res = await fetch('/api/mt5/orders/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, symbol, volume }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (Array.isArray(d.debugEvents)) {
+        setDebugEvents(d.debugEvents);
+      }
+      if (res.ok && d.success) {
+        if (d.position) {
+          setPositions(prev => [d.position, ...prev.filter(p => p.ticket !== d.position.ticket)]);
+        }
+        if (d.pendingOrder) {
+          setPendingOrders(prev => [d.pendingOrder, ...prev.filter(o => o.ticket !== d.pendingOrder.ticket)]);
+        }
+        const ticket = d.orderResult?.ticket ?? d.position?.ticket ?? d.pendingOrder?.ticket;
+        const orderId = d.orderResult?.orderId;
+        showToast(
+          mode === 'market_buy'
+            ? `Test Market Buy filled (#${ticket || orderId || 'OK'})`
+            : `Test Limit Order placed (#${ticket || orderId || 'OK'})`
+        );
+        void refreshAllData();
+        return { ok: true, ticket, orderId };
+      }
+      const errMsg = d.error || `Test order rejected (HTTP ${res.status})`;
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
+    } catch {
+      const errMsg = 'Network error sending test order to backend';
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
     }
   };
 
@@ -993,18 +1107,24 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         clearStartError,
         updateRobotSettings,
         updateRobotLotSize,
+        updateRobotSensitivity,
         updateRobotSymbols,
         evaluateRobotNow,
         deleteRobot,
         positions,
+        pendingOrders,
         tradeHistory,
         closePosition,
         closeAllPositions,
         modifyPosition,
+        cancelPendingOrder,
         riskSettings,
         updateRiskSettings,
         resetDailyRisk,
         logs,
+        debugEvents,
+        clearDebugEvents,
+        sendTestOrder,
         unreadAlertCount,
         clearAlertCount,
         symbols,

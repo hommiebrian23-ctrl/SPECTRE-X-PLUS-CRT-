@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useTrading } from '../context/TradingContext.tsx';
+import { ExecutionDebugConsole } from './ExecutionDebugConsole.tsx';
 import {
   Radio,
   Plus,
@@ -15,6 +16,7 @@ import {
   Clock,
   Cloud,
   Shield,
+  Layers,
 } from 'lucide-react';
 
 export const MetatraderView: React.FC = () => {
@@ -29,8 +31,10 @@ export const MetatraderView: React.FC = () => {
     syncProviderAccounts,
     setIsAddAccountModalOpen,
     positions,
+    pendingOrders,
     closePosition,
     closeAllPositions,
+    cancelPendingOrder,
     setPositionToModify,
     publicConfig,
     setActiveTab,
@@ -45,6 +49,7 @@ export const MetatraderView: React.FC = () => {
   const [confirmDeleteAccountId, setConfirmDeleteAccountId] = useState<string | null>(null);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const [confirmCloseTicket, setConfirmCloseTicket] = useState<number | null>(null);
+  const [cancellingOrderTicket, setCancellingOrderTicket] = useState<number | null>(null);
 
   const handleTest = async (id: string) => {
     setTestingId(id);
@@ -591,6 +596,107 @@ export const MetatraderView: React.FC = () => {
             </table>
           </div>
         )}
+      </div>
+
+      {/* Pending Limit & Stop Orders Monitor */}
+      <div className="cyber-panel rounded-3xl p-5 mt-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#E2E8F0] dark:border-white/10 mb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Layers className="w-5 h-5 text-[var(--accent-color)]" />
+              <h2 className="text-lg font-black uppercase tracking-tight text-[#0F172A] dark:text-white">
+                Pending Limit &amp; Stop Orders
+              </h2>
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-xs font-mono font-bold text-slate-700 dark:text-zinc-300">
+                {pendingOrders.length} Active
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
+              Resting BUY_LIMIT, SELL_LIMIT, BUY_STOP, and SELL_STOP orders placed by SPECTRE STRADDLE, CRT, or manual tests.
+            </p>
+          </div>
+        </div>
+
+        {pendingOrders.length === 0 ? (
+          <div className="text-center py-8 text-slate-500 dark:text-zinc-500">
+            <Layers className="w-7 h-7 mx-auto mb-2 opacity-40 text-[var(--accent-color)]" />
+            <p className="text-sm font-semibold text-slate-700 dark:text-zinc-300">No pending limit or stop orders</p>
+            <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1">
+              Pending orders placed by EAs or the Test Limit Order diagnostic button appear here immediately.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left font-mono text-xs">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] dark:border-white/10 text-slate-500 dark:text-zinc-400 uppercase font-sans text-[10px] tracking-wider">
+                  <th className="py-2.5 px-2">Order / Source</th>
+                  <th className="py-2.5 px-2">Symbol</th>
+                  <th className="py-2.5 px-2">Order Type / Lots</th>
+                  <th className="py-2.5 px-2">Trigger Price</th>
+                  <th className="py-2.5 px-2">Current</th>
+                  <th className="py-2.5 px-2">SL / TP</th>
+                  <th className="py-2.5 px-2 text-right font-sans">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0] dark:divide-white/5">
+                {pendingOrders.map(ord => {
+                  const isBuy = ord.type.startsWith('BUY');
+                  return (
+                    <tr key={ord.ticket} className="hover:bg-slate-50 dark:hover:bg-white/5 transition-colors">
+                      <td className="py-3 px-2">
+                        <span className="font-bold text-[#0F172A] dark:text-white block">#{ord.ticket}</span>
+                        <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-sans uppercase">
+                          {String(ord.robotId).replace('_', ' ')}
+                        </span>
+                      </td>
+                      <td className="py-3 px-2 font-bold text-[#0F172A] dark:text-white">{ord.symbol}</td>
+                      <td className="py-3 px-2">
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                            isBuy
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                              : 'bg-red-500/15 text-red-700 dark:text-red-400 border-red-500/30'
+                          }`}
+                        >
+                          {ord.type}
+                        </span>
+                        <span className="text-slate-600 dark:text-zinc-400 ml-2">{ord.lots} Lots</span>
+                      </td>
+                      <td className="py-3 px-2 font-bold text-cyan-700 dark:text-cyan-400">{ord.price}</td>
+                      <td className="py-3 px-2 text-slate-700 dark:text-zinc-300">
+                        {ord.currentPrice !== undefined ? ord.currentPrice : '—'}
+                      </td>
+                      <td className="py-3 px-2 text-[11px]">
+                        <div className="text-slate-500 dark:text-zinc-400">SL: <span className="text-red-600 dark:text-red-400">{ord.sl || 'None'}</span></div>
+                        <div className="text-slate-500 dark:text-zinc-400">TP: <span className="text-emerald-600 dark:text-emerald-400">{ord.tp || 'None'}</span></div>
+                      </td>
+                      <td className="py-3 px-2 text-right font-sans">
+                        <button
+                          type="button"
+                          disabled={cancellingOrderTicket === ord.ticket}
+                          onClick={async () => {
+                            setCancellingOrderTicket(ord.ticket);
+                            await cancelPendingOrder(ord.ticket);
+                            setCancellingOrderTicket(null);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/60 hover:bg-red-100 dark:hover:bg-red-900 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-xs font-semibold disabled:opacity-50"
+                        >
+                          {cancellingOrderTicket === ord.ticket ? 'Cancelling...' : 'Cancel'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Live Execution Debug Console & 1-Click Test Order Panel */}
+      <div className="mt-6">
+        <ExecutionDebugConsole defaultExpanded />
       </div>
     </div>
   );

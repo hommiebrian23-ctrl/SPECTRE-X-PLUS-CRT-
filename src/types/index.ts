@@ -124,6 +124,7 @@ export interface RobotSettings {
   trailingStopDistancePoints: number;
   partialProfitPercent: number;
   tradeDirection: 'both' | 'buy_only' | 'sell_only';
+  signalSensitivity?: 'normal' | 'aggressive';
 
   // CRT AI specific
   crtTimeframe?: '4H' | '1H';
@@ -225,15 +226,21 @@ export interface Position {
 
 export interface PendingOrder {
   ticket: number;
+  externalOrderId?: string;
   accountId?: string;
+  accountType?: AccountType;
   symbol: string;
   type: 'BUY_STOP' | 'SELL_STOP' | 'BUY_LIMIT' | 'SELL_LIMIT';
   lots: number;
   price: number;
+  currentPrice?: number;
   sl: number;
   tp: number;
   expiration: string;
-  robotId: RobotId;
+  status?: string;
+  createdAt?: string;
+  comment?: string;
+  robotId: RobotId | 'MANUAL';
   magicNumber: number;
 }
 
@@ -296,10 +303,22 @@ export interface OHLCCandle {
   volume?: number;
 }
 
+export interface StrategyPendingLeg {
+  side: 'BUY' | 'SELL';
+  orderType: 'limit' | 'stop';
+  price: number;
+  stopLoss: number;
+  takeProfit: number;
+  reason?: string;
+}
+
 export interface StrategyEvaluation {
   robotId: RobotId;
   symbol: string;
   action: 'BUY' | 'SELL' | 'HOLD';
+  orderType?: 'market' | 'limit' | 'stop';
+  limitPrice?: number;
+  secondaryOrder?: StrategyPendingLeg;
   confidence: number;
   reason: string;
   metrics: Record<string, number | string>;
@@ -307,6 +326,19 @@ export interface StrategyEvaluation {
   stopLoss?: number;
   takeProfit?: number;
   evaluatedAt: string;
+}
+
+export type ExecutionDebugTag = 'TICK' | 'STRATEGY' | 'API REQUEST' | 'API RESPONSE' | 'RISK' | 'SYSTEM';
+
+export interface ExecutionDebugEvent {
+  id: string;
+  timestamp: string;
+  tag: ExecutionDebugTag;
+  status: 'ok' | 'info' | 'warn' | 'error';
+  robotId?: RobotId | 'SYSTEM' | 'MANUAL' | 'TEST';
+  symbol?: string;
+  message: string;
+  payload?: Record<string, unknown> | unknown;
 }
 
 export type BacktestTimeRange = 'daily' | 'weekly' | 'monthly' | 'multi_month' | 'yearly' | 'custom';

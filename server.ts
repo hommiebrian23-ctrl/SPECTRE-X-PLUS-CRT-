@@ -11,22 +11,30 @@ import {
   PROVIDER_PRESETS,
   TICKERALL_BASE_URL,
   assertSafeOutboundHttpsUrl,
+  cancelPendingOrderViaProvider,
   closePositionViaProvider,
   connectBrokerAccountViaProvider,
   disconnectTickerAllSession,
   fetchAccountsFromProvider,
   fetchCandlesFromProvider,
+  fetchPendingOrdersFromProvider,
   fetchTickerAllAccountDetail,
+  formatOrderVolume,
   modifyPositionViaProvider,
   placeOrderViaProvider,
+  roundToTickSize,
   validateSafeExternalOrRelativeUrl,
+  type PlaceOrderResult,
 } from './src/server/brokerApiEngine.ts';
 import {
   fetchPublicMarketCandles,
+  getContractSizeForSymbol,
+  getPreloadedCandles,
   getSyncedSymbolsSnapshot,
   getSymbolSpec,
   getTickCandlesForSymbol,
   normalizeBrokerSymbolName,
+  preloadHistoricalCandlesForSymbol,
   registerCustomSymbolName,
   syncSymbolsCatalog,
 } from './src/server/symbolSyncManager.ts';
@@ -37,6 +45,7 @@ import {
   evaluatePositionProtection,
   evaluateRiskChecks,
   evaluateRobotOnCandles,
+  getEffectivePointSize,
   runStrategyBacktest,
 } from './src/server/strategyEngine.ts';
 import type {
@@ -44,11 +53,14 @@ import type {
   BacktestTimeframe,
   BacktestTimeRange,
   BrokerApiConfig,
+  ExecutionDebugEvent,
+  ExecutionDebugTag,
   MarketSymbol,
   MobileReleaseConfig,
   MT5Account,
   MTPlatform,
   OHLCCandle,
+  PendingOrder,
   Position,
   PublicAppConfig,
   RiskManagementSettings,
@@ -216,9 +228,12 @@ let userProfile: UserProfile = {
 
 let mt5Accounts: MT5Account[] = [];
 let openPositions: Position[] = [];
+let pendingOrders: PendingOrder[] = [];
 let tradeHistory: TradeRecord[] = [];
 let brokerSymbols: MarketSymbol[] = getSyncedSymbolsSnapshot();
 let robotLogs: RobotLogEntry[] = [];
+let executionDebugEvents: ExecutionDebugEvent[] = [];
+const executionLocks = new Map<string, boolean>();
 
 let tradingRobots: TradingRobot[] = [
   {
@@ -243,6 +258,7 @@ let tradingRobots: TradingRobot[] = [
       trailingStopDistancePoints: 180,
       partialProfitPercent: 50,
       tradeDirection: 'both',
+      signalSensitivity: 'normal',
       crtTimeframe: '4H',
       crtEntryTimeframe: 'M15',
       crtDetectIFVG: true,
@@ -283,6 +299,7 @@ let tradingRobots: TradingRobot[] = [
       trailingStopDistancePoints: 200,
       partialProfitPercent: 60,
       tradeDirection: 'both',
+      signalSensitivity: 'normal',
       straddleMode: 'rejection_confirmed',
       pendingOrderDistancePoints: 120,
       m5RejectionConfirmation: true,
@@ -326,6 +343,7 @@ let tradingRobots: TradingRobot[] = [
       trailingStopDistancePoints: 120,
       partialProfitPercent: 50,
       tradeDirection: 'both',
+      signalSensitivity: 'normal',
       emaFast: 9,
       emaMedium: 21,
       emaSlow: 50,
@@ -378,6 +396,54 @@ function addLog(entry: Omit<RobotLogEntry, 'id' | 'timestamp'>) {
   });
   if (robotLogs.length > 200) {
     robotLogs = robotLogs.slice(0, 200);
+  }
+}
+
+const SENSITIVE_KEY_RE = /api.?key|authorization|password|secret|bearer|token/i;
+
+function sanitizeDebugData(input: unknown, depth = 0): unknown {
+  if (depth > 4 || input === null || input === undefined) return input;
+  if (typeof input === 'string') {
+    return input.length > 500 ? `${input.slice(0, 500)}…` : input;
+  }
+  if (typeof input === 'number' || typeof input === 'boolean') return input;
+  if (Array.isArray(input)) {
+    return input.slice(0, 20).map(item => sanitizeDebugData(item, depth + 1));
+  }
+  if (typeof input === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      if (SENSITIVE_KEY_RE.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = sanitizeDebugData(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(input);
+}
+
+function addDebugEvent(entry: {
+  tag: ExecutionDebugTag;
+  message: string;
+  robotId?: RobotId | 'SYSTEM' | 'TEST';
+  symbol?: string;
+  status?: 'ok' | 'info' | 'warn' | 'error';
+  payload?: unknown;
+}) {
+  executionDebugEvents.unshift({
+    id: `dbg-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+    timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
+    tag: entry.tag,
+    robotId: entry.robotId,
+    symbol: entry.symbol,
+    message: entry.message,
+    status: entry.status ?? 'info',
+    payload: entry.payload !== undefined ? sanitizeDebugData(entry.payload) : undefined,
+  });
+  if (executionDebugEvents.length > 250) {
+    executionDebugEvents = executionDebugEvents.slice(0, 250);
   }
 }
 
@@ -468,11 +534,111 @@ function replaceAccountPositions(accountId: string, nextPositions: Position[]) {
   ];
 }
 
+function replaceAccountPendingOrders(accountId: string, nextOrders: PendingOrder[]) {
+  pendingOrders = [
+    ...pendingOrders.filter(o => o.accountId !== accountId),
+    ...nextOrders,
+  ];
+}
+
+function recalculateLiveFloatingPnL() {
+  for (const pos of openPositions) {
+    const spec = getSymbolSpec(pos.symbol);
+    if (!spec || spec.bid === null) continue;
+    const digits = spec.digits ?? 2;
+    const effPt = getEffectivePointSize(spec, pos.openPrice || spec.bid);
+    const liveMark = pos.type === 'BUY' ? spec.bid : (spec.ask ?? spec.bid);
+    if (!Number.isFinite(liveMark) || liveMark <= 0) continue;
+
+    pos.currentPrice = parseFloat(liveMark.toFixed(digits));
+    const priceDiff = pos.type === 'BUY' ? liveMark - pos.openPrice : pos.openPrice - liveMark;
+    const pipsRaw = effPt > 0 ? priceDiff / (effPt * 10) : 0;
+    pos.pips = Number(pipsRaw.toFixed(1));
+
+    const contractSize = getContractSizeForSymbol(spec.symbol);
+    const estProfit = priceDiff * pos.lots * contractSize;
+    if (Number.isFinite(estProfit)) {
+      pos.profit = Number(estProfit.toFixed(2));
+    }
+  }
+
+  for (const ord of pendingOrders) {
+    const spec = getSymbolSpec(ord.symbol);
+    if (!spec || spec.bid === null) continue;
+    const digits = spec.digits ?? 2;
+    const isBuy = ord.type === 'BUY_LIMIT' || ord.type === 'BUY_STOP';
+    const mark = isBuy ? (spec.ask ?? spec.bid) : spec.bid;
+    ord.currentPrice = parseFloat(mark.toFixed(digits));
+  }
+}
+
+async function syncPendingOrdersForOnlineAccounts() {
+  const apiKey = getActiveTickerAllApiKey();
+  if (!apiKey) return;
+  const onlineAccounts = mt5Accounts.filter(isAccountVerifiedAndOnline);
+  for (const acc of onlineAccounts) {
+    const res = await fetchPendingOrdersFromProvider(brokerApiConfig, apiKey, acc);
+    if (res.ok) {
+      replaceAccountPendingOrders(acc.id, res.orders);
+    }
+  }
+}
+
+async function preloadCandlesForActiveSymbols(force = false) {
+  const verifiedAcc =
+    mt5Accounts.find(a => isAccountVerifiedAndOnline(a) && a.accountType === userProfile.activeTradingMode) ||
+    mt5Accounts.find(isAccountVerifiedAndOnline) ||
+    null;
+  const apiKey = getActiveTickerAllApiKey();
+
+  const targets = new Map<string, { symbol: string; timeframe: BacktestTimeframe }>();
+  for (const robot of tradingRobots) {
+    const tf: BacktestTimeframe =
+      robot.id === 'crt_ai' ? (robot.settings.crtEntryTimeframe || 'M15') : 'M5';
+    for (const sym of robot.assignedSymbols) {
+      targets.set(`${sym.toUpperCase()}::${tf}`, { symbol: sym, timeframe: tf });
+      // Also warm M5 for instant scalping responsiveness
+      targets.set(`${sym.toUpperCase()}::M5`, { symbol: sym, timeframe: 'M5' });
+    }
+  }
+  // Ensure XAUUSD is always preloaded for instant demo testing
+  targets.set('XAUUSD::M5', { symbol: 'XAUUSD', timeframe: 'M5' });
+
+  const summaries: string[] = [];
+  await Promise.all(
+    Array.from(targets.values()).map(async ({ symbol, timeframe }) => {
+      try {
+        const res = await preloadHistoricalCandlesForSymbol({
+          symbol,
+          timeframe,
+          config: brokerApiConfig,
+          apiKey,
+          activeAccount: verifiedAcc,
+          force,
+        });
+        summaries.push(`${symbol} ${timeframe}:${res.candles.length}(${res.source})`);
+      } catch {
+        // Non-fatal individual symbol preload failure
+      }
+    })
+  );
+
+  if (summaries.length > 0) {
+    addDebugEvent({
+      tag: 'SYSTEM',
+      robotId: 'SYSTEM',
+      status: 'ok',
+      message: `Preloaded >=100 historical candles for ${summaries.length} streams (${summaries.slice(0, 6).join(', ')}${summaries.length > 6 ? '…' : ''}).`,
+    });
+  }
+}
+
 async function syncAllFromCloudProvider(silent = false): Promise<{
   ok: boolean;
   status: number;
   accounts: MT5Account[];
   positions: Position[];
+  pendingOrders: PendingOrder[];
   message: string;
   errorCode?: string;
   latencyMs: number;
@@ -482,7 +648,7 @@ async function syncAllFromCloudProvider(silent = false): Promise<{
     const msg = 'TICKERALL_API_KEY is not configured on the backend server. Add TICKERALL_API_KEY in Secrets or Admin Console.';
     brokerApiConfig.lastSyncStatus = 'idle';
     brokerApiConfig.lastSyncMessage = msg;
-    return { ok: false, status: 401, accounts: mt5Accounts, positions: openPositions, message: msg, errorCode: 'MISSING_API_KEY', latencyMs: 0 };
+    return { ok: false, status: 401, accounts: mt5Accounts, positions: openPositions, pendingOrders, message: msg, errorCode: 'MISSING_API_KEY', latencyMs: 0 };
   }
 
   try {
@@ -505,6 +671,7 @@ async function syncAllFromCloudProvider(silent = false): Promise<{
         status: result.status,
         accounts: mt5Accounts,
         positions: openPositions,
+        pendingOrders,
         message: result.message,
         errorCode: result.errorCode,
         latencyMs: result.latencyMs,
@@ -517,6 +684,14 @@ async function syncAllFromCloudProvider(silent = false): Promise<{
     }
     mt5Accounts = Array.from(byKey.values());
     openPositions = result.positions;
+
+    // Also pull resting pending limit/stop orders from TickerAll
+    await syncPendingOrdersForOnlineAccounts();
+    recalculateLiveFloatingPnL();
+
+    if (mt5Accounts.some(isAccountVerifiedAndOnline)) {
+      void preloadCandlesForActiveSymbols(false);
+    }
 
     if (!silent) {
       addLog({
@@ -536,6 +711,7 @@ async function syncAllFromCloudProvider(silent = false): Promise<{
       status: result.status,
       accounts: mt5Accounts,
       positions: openPositions,
+      pendingOrders,
       message: result.message,
       latencyMs: result.latencyMs,
     };
@@ -552,11 +728,13 @@ async function syncAllFromCloudProvider(silent = false): Promise<{
         message: msg,
       });
     }
-    return { ok: false, status: 502, accounts: mt5Accounts, positions: openPositions, message: msg, latencyMs: 0 };
+    return { ok: false, status: 502, accounts: mt5Accounts, positions: openPositions, pendingOrders, message: msg, latencyMs: 0 };
   }
 }
 
 let symbolSyncInFlight = false;
+let lastTickDebugLogAt = 0;
+
 async function refreshLiveSymbols(silent = false) {
   if (symbolSyncInFlight) {
     const snap = getSyncedSymbolsSnapshot();
@@ -577,6 +755,26 @@ async function refreshLiveSymbols(silent = false) {
       null;
     const result = await syncSymbolsCatalog(brokerApiConfig, getActiveTickerAllApiKey(), verifiedAcc);
     brokerSymbols = result.symbols;
+    recalculateLiveFloatingPnL();
+
+    const anyRunning = tradingRobots.some(r => r.status === 'running');
+    if (Date.now() - lastTickDebugLogAt >= (anyRunning ? 5000 : 15000)) {
+      lastTickDebugLogAt = Date.now();
+      const highlights = result.symbols
+        .filter(s => s.syncStatus === 'synced' && s.bid !== null)
+        .slice(0, 4)
+        .map(s => `${s.symbol} ${s.bid}/${s.ask}`)
+        .join(' | ');
+      if (highlights) {
+        addDebugEvent({
+          tag: 'TICK',
+          robotId: 'SYSTEM',
+          status: 'info',
+          message: `Live Tick Stream (${result.source}): ${highlights}`,
+        });
+      }
+    }
+
     if (!silent) {
       addLog({
         robotId: 'SYSTEM',
@@ -585,10 +783,246 @@ async function refreshLiveSymbols(silent = false) {
         message: `Synced ${result.syncedCount}/${result.symbols.length} symbols (${result.source === 'tickerall' ? 'TickerAll Broker' : result.source === 'mixed' ? 'TickerAll + Live Feed' : 'Live Market Feed'}).`,
       });
     }
+
+    // Feed live incoming ticks directly into the active StrategyEngine loop whenever any robot is ON
+    if (anyRunning && verifiedAcc && getActiveTickerAllApiKey()) {
+      void runLiveStrategyCycle();
+    }
+
     return result;
   } finally {
     symbolSyncInFlight = false;
   }
+}
+
+// ==================== UNIFIED ORDER EXECUTOR (MARKET + LIMIT/STOP) ====================
+interface ExecuteOrderParams {
+  account: MT5Account;
+  robotId: RobotId | 'MANUAL';
+  spec: MarketSymbol;
+  side: 'BUY' | 'SELL';
+  orderType: 'market' | 'limit' | 'stop';
+  volume: number;
+  price?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  reason: string;
+  isTest?: boolean;
+}
+
+async function executeOrderPipeline(params: ExecuteOrderParams): Promise<{
+  ok: boolean;
+  orderResult: PlaceOrderResult;
+  position?: Position;
+  pendingOrder?: PendingOrder;
+}> {
+  const { account, robotId, spec, side, orderType, reason, isTest = false } = params;
+  const apiKey = getActiveTickerAllApiKey();
+  const brokerSymbol = spec.brokerSymbol || spec.symbol;
+  const digits = spec.digits ?? 2;
+  const pointSize = spec.pointSize || Math.pow(10, -digits);
+  const effPt = getEffectivePointSize(spec, spec.bid || params.price || 1);
+
+  const normalizedVolume = formatOrderVolume(
+    params.volume,
+    spec.minLot ?? 0.01,
+    spec.maxLot ?? 100,
+    spec.lotStep ?? 0.01
+  );
+
+  const liveBid = spec.bid ?? params.price ?? 0;
+  const liveAsk = spec.ask ?? liveBid;
+  let triggerPrice: number | undefined;
+
+  if (orderType !== 'market') {
+    const minOffset = Math.max(effPt * 35, Math.abs(liveAsk - liveBid) * 2.5);
+    let candidate = params.price && Number.isFinite(params.price) && params.price > 0 ? params.price : 0;
+
+    if (orderType === 'limit' && side === 'BUY') {
+      if (!candidate || candidate >= liveAsk - effPt * 5) {
+        candidate = liveAsk - minOffset;
+      }
+    } else if (orderType === 'limit' && side === 'SELL') {
+      if (!candidate || candidate <= liveBid + effPt * 5) {
+        candidate = liveBid + minOffset;
+      }
+    } else if (orderType === 'stop' && side === 'BUY') {
+      if (!candidate || candidate <= liveAsk + effPt * 5) {
+        candidate = liveAsk + minOffset;
+      }
+    } else if (orderType === 'stop' && side === 'SELL') {
+      if (!candidate || candidate >= liveBid - effPt * 5) {
+        candidate = liveBid - minOffset;
+      }
+    }
+    triggerPrice = roundToTickSize(candidate, digits, pointSize);
+  }
+
+  const refEntry =
+    orderType === 'market'
+      ? (side === 'BUY' ? liveAsk : liveBid)
+      : (triggerPrice ?? (side === 'BUY' ? liveAsk : liveBid));
+
+  let stopLoss =
+    params.stopLoss !== undefined && Number.isFinite(params.stopLoss) && params.stopLoss > 0
+      ? roundToTickSize(params.stopLoss, digits, pointSize)
+      : undefined;
+  let takeProfit =
+    params.takeProfit !== undefined && Number.isFinite(params.takeProfit) && params.takeProfit > 0
+      ? roundToTickSize(params.takeProfit, digits, pointSize)
+      : undefined;
+
+  // Guarantee valid SL/TP side orientation relative to entry/trigger price
+  if (stopLoss && refEntry > 0) {
+    if (side === 'BUY' && stopLoss >= refEntry) {
+      stopLoss = roundToTickSize(refEntry - effPt * 180, digits, pointSize);
+    } else if (side === 'SELL' && stopLoss <= refEntry) {
+      stopLoss = roundToTickSize(refEntry + effPt * 180, digits, pointSize);
+    }
+  }
+  if (takeProfit && refEntry > 0) {
+    if (side === 'BUY' && takeProfit <= refEntry) {
+      takeProfit = roundToTickSize(refEntry + effPt * 360, digits, pointSize);
+    } else if (side === 'SELL' && takeProfit >= refEntry) {
+      takeProfit = roundToTickSize(refEntry - effPt * 360, digits, pointSize);
+    }
+  }
+
+  const orderTag =
+    orderType === 'market'
+      ? side
+      : `${side}_${orderType.toUpperCase()}` as PendingOrder['type'];
+
+  const requestPreviewPayload: Record<string, unknown> = {
+    type: orderType,
+    symbol: brokerSymbol,
+    side,
+    volume: parseFloat(String(normalizedVolume)),
+    ...(triggerPrice !== undefined ? { price: triggerPrice } : {}),
+    ...(stopLoss !== undefined ? { stopLoss } : {}),
+    ...(takeProfit !== undefined ? { takeProfit } : {}),
+  };
+
+  addDebugEvent({
+    tag: 'API REQUEST',
+    robotId: isTest ? 'TEST' : robotId === 'MANUAL' ? 'TEST' : robotId,
+    symbol: brokerSymbol,
+    status: 'info',
+    message: `POST /v1/accounts/${account.externalAccountId}/orders -> ${orderTag} ${normalizedVolume} lots ${brokerSymbol}${triggerPrice ? ` @ ${triggerPrice}` : ' @ MARKET'}`,
+    payload: requestPreviewPayload,
+  });
+
+  const orderRes = await placeOrderViaProvider(brokerApiConfig, apiKey, account, {
+    type: orderType,
+    symbol: brokerSymbol,
+    side,
+    volume: normalizedVolume,
+    price: triggerPrice,
+    stopLoss,
+    takeProfit,
+    comment: isTest ? 'SPECTRE_TEST_ORDER' : `SPECTRE_${String(robotId).toUpperCase()}`,
+    digits,
+    pointSize,
+    minLot: spec.minLot,
+    maxLot: spec.maxLot,
+    lotStep: spec.lotStep,
+  });
+
+  if (!orderRes.ok) {
+    addDebugEvent({
+      tag: 'API RESPONSE',
+      robotId: isTest ? 'TEST' : robotId === 'MANUAL' ? 'TEST' : robotId,
+      symbol: brokerSymbol,
+      status: 'error',
+      message: `HTTP ${orderRes.status ?? 400} ${orderRes.errorCode || 'ORDER_REJECTED'}: ${orderRes.error || 'Broker rejected order.'}`,
+      payload: orderRes.raw ?? (orderRes.rawText ? { rawText: orderRes.rawText } : undefined),
+    });
+    return { ok: false, orderResult: orderRes };
+  }
+
+  const generatedTicket = orderRes.ticket || Math.floor(100000 + Math.random() * 899999);
+  const resolvedPrice = roundToTickSize(orderRes.filledPrice ?? refEntry, digits, pointSize);
+
+  addDebugEvent({
+    tag: 'API RESPONSE',
+    robotId: isTest ? 'TEST' : robotId === 'MANUAL' ? 'TEST' : robotId,
+    symbol: brokerSymbol,
+    status: 'ok',
+    message: `HTTP ${orderRes.status ?? 200} FILLED/PLACED -> ${orderTag} #${generatedTicket} (${orderRes.orderId || generatedTicket}) @ ${resolvedPrice} | SL ${stopLoss ?? 'None'} | TP ${takeProfit ?? 'None'}`,
+    payload: orderRes.raw ?? { orderId: orderRes.orderId, ticket: generatedTicket, filledPrice: resolvedPrice },
+  });
+
+  if (orderType === 'market') {
+    const newPos: Position = {
+      ticket: generatedTicket,
+      externalPositionId: orderRes.orderId || String(generatedTicket),
+      accountId: account.id,
+      accountType: account.accountType,
+      symbol: brokerSymbol,
+      type: side,
+      lots: normalizedVolume,
+      openPrice: resolvedPrice,
+      currentPrice: resolvedPrice,
+      sl: stopLoss ?? 0,
+      tp: takeProfit ?? 0,
+      profit: 0,
+      pips: 0,
+      swap: 0,
+      openTime: new Date().toISOString(),
+      robotId: robotId === 'MANUAL' ? 'ema_ai' : robotId,
+      magicNumber: 1001,
+      comment: isTest ? 'SPECTRE_TEST_ORDER' : reason.slice(0, 80),
+    };
+    openPositions = [
+      newPos,
+      ...openPositions.filter(p => p.ticket !== newPos.ticket && p.externalPositionId !== newPos.externalPositionId),
+    ];
+    riskSettings.todayTrades += 1;
+
+    addLog({
+      robotId: robotId === 'MANUAL' ? 'SYSTEM' : robotId,
+      level: 'execution',
+      title: `${isTest ? 'Test ' : ''}Market Executed: ${side} ${brokerSymbol} (${normalizedVolume} Lots)`,
+      message: `Ticket #${generatedTicket} @ ${resolvedPrice} | SL: ${stopLoss ?? 'None'} | TP: ${takeProfit ?? 'None'} | ${reason}`,
+    });
+
+    // Reconcile against live broker positions in background
+    void syncAllFromCloudProvider(true);
+    return { ok: true, orderResult: orderRes, position: newPos };
+  }
+
+  const newPending: PendingOrder = {
+    ticket: generatedTicket,
+    externalOrderId: orderRes.orderId || String(generatedTicket),
+    accountId: account.id,
+    accountType: account.accountType,
+    symbol: brokerSymbol,
+    type: orderTag as PendingOrder['type'],
+    lots: normalizedVolume,
+    price: triggerPrice ?? resolvedPrice,
+    currentPrice: side === 'BUY' ? liveAsk : liveBid,
+    sl: stopLoss ?? 0,
+    tp: takeProfit ?? 0,
+    expiration: 'GTC',
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+    comment: isTest ? 'SPECTRE_TEST_LIMIT' : reason.slice(0, 80),
+    robotId,
+    magicNumber: 1001,
+  };
+  pendingOrders = [
+    newPending,
+    ...pendingOrders.filter(o => o.ticket !== newPending.ticket && o.externalOrderId !== newPending.externalOrderId),
+  ];
+
+  addLog({
+    robotId: robotId === 'MANUAL' ? 'SYSTEM' : robotId,
+    level: 'execution',
+    title: `${isTest ? 'Test ' : ''}Pending Placed: ${orderTag} ${brokerSymbol} (${normalizedVolume} Lots)`,
+    message: `Order #${generatedTicket} @ ${newPending.price} | SL: ${stopLoss ?? 'None'} | TP: ${takeProfit ?? 'None'} | ${reason}`,
+  });
+
+  return { ok: true, orderResult: orderRes, pendingOrder: newPending };
 }
 
 // ==================== LIVE STRATEGY EXECUTION & RISK ENGINE LOOP ====================
@@ -634,6 +1068,12 @@ async function runLiveStrategyCycle(targetRobotId?: RobotId): Promise<StrategyEv
         level: 'alert',
         title: 'Circuit Breaker Triggered (Max Daily Loss)',
         message: `Daily loss $${totalDailyLoss.toFixed(2)} reached limit $${riskSettings.maxDailyLossAmount}. Pausing new entries.`,
+      });
+      addDebugEvent({
+        tag: 'RISK',
+        robotId: 'SYSTEM',
+        status: 'error',
+        message: `Circuit Breaker tripped: Daily loss $${totalDailyLoss.toFixed(2)} >= $${riskSettings.maxDailyLossAmount}.`,
       });
       if (riskSettings.closePositionsOnDailyLimit) {
         for (const pos of [...openPositions].filter(p => p.accountId === verifiedAccount.id)) {
@@ -692,9 +1132,7 @@ async function runLiveStrategyCycle(targetRobotId?: RobotId): Promise<StrategyEv
       const tf: BacktestTimeframe =
         robot.id === 'crt_ai'
           ? (robot.settings.crtEntryTimeframe || 'M15')
-          : robot.id === 'straddle_ai'
-            ? 'M5'
-            : 'M5';
+          : 'M5';
 
       for (const symName of robot.assignedSymbols) {
         const spec = getSymbolSpec(symName);
@@ -709,45 +1147,32 @@ async function runLiveStrategyCycle(targetRobotId?: RobotId): Promise<StrategyEv
               title: `Skipped ${symName} (Not Synced)`,
               message: spec?.syncReason || `${symName} is not receiving valid live ticks. Resync symbols before trading.`,
             });
+            addDebugEvent({
+              tag: 'RISK',
+              robotId: robot.id,
+              symbol: symName,
+              status: 'warn',
+              message: `Skipped ${symName}: Symbol not synced (${spec?.syncReason || 'no live bid'}).`,
+            });
           }
           continue;
         }
 
-        // Load real candles: TickerAll Broker -> Public Market OHLC -> Accumulated Live Ticks
-        let candles: OHLCCandle[] = [];
-        const brokerCandlesRes = await fetchCandlesFromProvider(
-          brokerApiConfig,
-          apiKey,
-          verifiedAccount,
-          spec.brokerSymbol || spec.symbol,
-          tf,
-          undefined,
-          undefined,
-          120
-        );
-        if (brokerCandlesRes.ok && brokerCandlesRes.candles.length >= 25) {
-          candles = brokerCandlesRes.candles;
-        } else {
-          const pubCandles = await fetchPublicMarketCandles(spec.symbol, tf);
-          if (pubCandles.length >= 25) {
-            candles = pubCandles.slice(-140);
-          } else {
-            candles = getTickCandlesForSymbol(spec.symbol);
-          }
+        // Always guarantee >=100 preloaded historical candles so indicators never return NaN
+        let preloaded = getPreloadedCandles(spec.symbol, tf);
+        if (!preloaded || preloaded.candles.length < 100) {
+          preloaded = await preloadHistoricalCandlesForSymbol({
+            symbol: spec.symbol,
+            timeframe: tf,
+            config: brokerApiConfig,
+            apiKey,
+            activeAccount: verifiedAccount,
+            force: false,
+          });
         }
+        const candles = preloaded.candles;
 
-        if (candles.length < 20) {
-          const warnKey = `${robot.id}:${symName}:bars`;
-          const lastWarn = lastHoldLogAtByKey.get(warnKey) || 0;
-          if (Date.now() - lastWarn > 60000) {
-            lastHoldLogAtByKey.set(warnKey, Date.now());
-            addLog({
-              robotId: robot.id,
-              level: 'info',
-              title: `Collecting Candles (${symName})`,
-              message: `${robot.displayName} requires >=20 ${tf} bars to evaluate ${robot.strategy} (currently ${candles.length}).`,
-            });
-          }
+        if (candles.length < 25) {
           continue;
         }
 
@@ -756,6 +1181,21 @@ async function runLiveStrategyCycle(targetRobotId?: RobotId): Promise<StrategyEv
 
         const latestCandleTime = candles[candles.length - 1].time;
         const evalKey = `${robot.id}:${spec.symbol}`;
+        const sensitivityLabel = robot.settings.signalSensitivity === 'aggressive' ? 'AGGRESSIVE' : 'NORMAL';
+
+        // Print explicit strategy evaluation into Execution Debug Console
+        const lastDebugKey = `${evalKey}:dbg`;
+        const lastDebugAt = lastHoldLogAtByKey.get(lastDebugKey) || 0;
+        if (evalRes.action !== 'HOLD' || Date.now() - lastDebugAt > 12000) {
+          lastHoldLogAtByKey.set(lastDebugKey, Date.now());
+          addDebugEvent({
+            tag: 'STRATEGY',
+            robotId: robot.id,
+            symbol: spec.symbol,
+            status: evalRes.action === 'HOLD' ? 'info' : 'ok',
+            message: `[${robot.id.toUpperCase()} · ${sensitivityLabel} · ${tf} · ${candles.length} bars] ${evalRes.action}${evalRes.orderType && evalRes.action !== 'HOLD' ? ` (${evalRes.orderType.toUpperCase()})` : ''}: ${evalRes.reason}`,
+          });
+        }
 
         if (evalRes.action === 'HOLD') {
           const lastLogAt = lastHoldLogAtByKey.get(evalKey) || 0;
@@ -764,95 +1204,133 @@ async function runLiveStrategyCycle(targetRobotId?: RobotId): Promise<StrategyEv
             addLog({
               robotId: robot.id,
               level: 'info',
-              title: `Scanning ${spec.symbol} (${tf})`,
+              title: `Scanning ${spec.symbol} (${tf} · ${sensitivityLabel})`,
               message: evalRes.reason,
             });
           }
           continue;
         }
 
-        // Prevent duplicate order triggers on the exact same candle
+        // Prevent duplicate order triggers on the exact same candle (only stamped AFTER successful dispatch!)
         if (lastSignalCandleByKey.get(evalKey) === latestCandleTime) {
           continue;
         }
-        lastSignalCandleByKey.set(evalKey, latestCandleTime);
 
-        addLog({
-          robotId: robot.id,
-          level: 'signal',
-          title: `${evalRes.action} Signal Detected (${spec.symbol})`,
-          message: evalRes.reason,
-        });
-
-        // Risk Management Gatekeeper
-        const riskCheck = evaluateRiskChecks({
-          robot,
-          side: evalRes.action,
-          symbolSpec: spec,
-          account: verifiedAccount,
-          openPositions,
-          riskSettings,
-        });
-
-        if (!riskCheck.allowed) {
-          addLog({
-            robotId: robot.id,
-            level: 'alert',
-            title: `Entry Skipped (${spec.symbol})`,
-            message: riskCheck.reason,
-          });
+        // Execution lock per robot+symbol — ALWAYS released in finally so it never gets stuck on error
+        if (executionLocks.get(evalKey)) {
           continue;
         }
+        executionLocks.set(evalKey, true);
 
-        // Compute exact lot size (bound to user's selected fixedLot or riskPercent) and SL/TP
-        const entryPrice =
-          evalRes.action === 'BUY'
-            ? (spec.ask ?? evalRes.entryPrice ?? candles[candles.length - 1].close)
-            : (spec.bid ?? evalRes.entryPrice ?? candles[candles.length - 1].close);
-        const volume = calculatePositionLotSize(
-          robot.settings,
-          verifiedAccount.equity || verifiedAccount.balance,
-          spec,
-          entryPrice
-        );
-        const { stopLoss, takeProfit } = calculateSlTpPrices(evalRes.action, entryPrice, robot.settings, spec);
-
-        robot.lastSignal = {
-          symbol: spec.symbol,
-          type: evalRes.action,
-          price: entryPrice,
-          time: evalRes.evaluatedAt,
-          reason: evalRes.reason,
-        };
-
-        const brokerSymbol = spec.brokerSymbol || spec.symbol;
-        const orderRes = await placeOrderViaProvider(brokerApiConfig, apiKey, verifiedAccount, {
-          type: 'market',
-          symbol: brokerSymbol,
-          side: evalRes.action,
-          volume,
-          stopLoss,
-          takeProfit,
-          comment: `SPECTRE_${robot.id.toUpperCase()}`,
-        });
-
-        if (orderRes.ok) {
-          riskSettings.todayTrades += 1;
+        try {
           addLog({
             robotId: robot.id,
-            level: 'execution',
-            title: `Order Executed: ${evalRes.action} ${brokerSymbol} (${volume} Lots)`,
-            message: `Opened via TickerAll @ ${entryPrice} | SL: ${stopLoss} | TP: ${takeProfit} | ${evalRes.reason}`,
+            level: 'signal',
+            title: `${evalRes.action} ${(evalRes.orderType || 'market').toUpperCase()} Signal (${spec.symbol})`,
+            message: evalRes.reason,
           });
-          // Refresh live positions from broker immediately
-          void syncAllFromCloudProvider(true);
-        } else {
-          addLog({
+
+          // Risk Management Gatekeeper (checks open positions + resting pending orders)
+          const riskCheck = evaluateRiskChecks({
+            robot,
+            side: evalRes.action,
+            symbolSpec: spec,
+            account: verifiedAccount,
+            openPositions,
+            pendingOrders,
+            riskSettings,
+          });
+
+          if (!riskCheck.allowed) {
+            addLog({
+              robotId: robot.id,
+              level: 'alert',
+              title: `Entry Skipped (${spec.symbol})`,
+              message: riskCheck.reason,
+            });
+            addDebugEvent({
+              tag: 'RISK',
+              robotId: robot.id,
+              symbol: spec.symbol,
+              status: 'warn',
+              message: `Order blocked by risk gate: ${riskCheck.reason}`,
+            });
+            continue;
+          }
+
+          const primaryOrderType = evalRes.orderType || 'market';
+          const entryPrice =
+            primaryOrderType === 'market'
+              ? (evalRes.action === 'BUY'
+                  ? (spec.ask ?? evalRes.entryPrice ?? candles[candles.length - 1].close)
+                  : (spec.bid ?? evalRes.entryPrice ?? candles[candles.length - 1].close))
+              : (evalRes.limitPrice ?? evalRes.entryPrice ?? candles[candles.length - 1].close);
+
+          const volume = calculatePositionLotSize(
+            robot.settings,
+            verifiedAccount.equity || verifiedAccount.balance,
+            spec,
+            entryPrice
+          );
+          const { stopLoss, takeProfit } = calculateSlTpPrices(evalRes.action, entryPrice, robot.settings, spec);
+
+          robot.lastSignal = {
+            symbol: spec.symbol,
+            type: evalRes.action,
+            price: entryPrice,
+            time: evalRes.evaluatedAt,
+            reason: evalRes.reason,
+          };
+
+          const primaryExec = await executeOrderPipeline({
+            account: verifiedAccount,
             robotId: robot.id,
-            level: 'error',
-            title: `Order Rejected (${brokerSymbol})`,
-            message: orderRes.error || `TickerAll rejected ${evalRes.action} ${volume} lots on ${brokerSymbol}.`,
+            spec,
+            side: evalRes.action,
+            orderType: primaryOrderType,
+            volume,
+            price: primaryOrderType === 'market' ? undefined : entryPrice,
+            stopLoss,
+            takeProfit,
+            reason: evalRes.reason,
           });
+
+          let anySucceeded = primaryExec.ok;
+
+          if (!primaryExec.ok) {
+            addLog({
+              robotId: robot.id,
+              level: 'error',
+              title: `Order Rejected (${spec.brokerSymbol || spec.symbol})`,
+              message: primaryExec.orderResult.error || `TickerAll rejected ${evalRes.action} ${volume} lots.`,
+            });
+          }
+
+          // If strategy emitted a paired leg (e.g. SPECTRE STRADDLE BUY_STOP + SELL_STOP bracket), send second leg too
+          if (evalRes.secondaryOrder) {
+            const sec = evalRes.secondaryOrder;
+            const secSlTp = calculateSlTpPrices(sec.side, sec.price, robot.settings, spec);
+            const secExec = await executeOrderPipeline({
+              account: verifiedAccount,
+              robotId: robot.id,
+              spec,
+              side: sec.side,
+              orderType: sec.orderType,
+              volume,
+              price: sec.price,
+              stopLoss: secSlTp.stopLoss,
+              takeProfit: secSlTp.takeProfit,
+              reason: sec.reason || `${sec.side} ${sec.orderType.toUpperCase()} paired breakout leg`,
+            });
+            if (secExec.ok) anySucceeded = true;
+          }
+
+          // Only lock this candle AFTER at least one real order succeeded!
+          if (anySucceeded) {
+            lastSignalCandleByKey.set(evalKey, latestCandleTime);
+          }
+        } finally {
+          executionLocks.delete(evalKey);
         }
       }
     }
@@ -863,6 +1341,12 @@ async function runLiveStrategyCycle(targetRobotId?: RobotId): Promise<StrategyEv
       title: 'Strategy Engine Error',
       message: err?.message || 'Unexpected error during live strategy cycle.',
     });
+    addDebugEvent({
+      tag: 'SYSTEM',
+      robotId: 'SYSTEM',
+      status: 'error',
+      message: `StrategyEngine exception: ${err?.message || 'Unknown error'}`,
+    });
   } finally {
     strategyCycleInFlight = false;
   }
@@ -870,24 +1354,25 @@ async function runLiveStrategyCycle(targetRobotId?: RobotId): Promise<StrategyEv
   return evaluations;
 }
 
-// Initial symbol sync on boot + periodic live symbol sync & strategy evaluation
-void refreshLiveSymbols(true);
+// Initial symbol sync + historical candle preload on boot
+void refreshLiveSymbols(true).then(() => preloadCandlesForActiveSymbols(true));
 
+// High-frequency live tick stream: 5s cadence when active robots or verified accounts exist, 15s when idle
+let lastSymbolRefreshTickAt = 0;
 setInterval(() => {
-  void refreshLiveSymbols(true);
-}, 15000);
+  const hasActive = tradingRobots.some(r => r.status === 'running') || mt5Accounts.some(isAccountVerifiedAndOnline);
+  const cadenceMs = hasActive ? 5000 : 15000;
+  if (Date.now() - lastSymbolRefreshTickAt >= cadenceMs) {
+    lastSymbolRefreshTickAt = Date.now();
+    void refreshLiveSymbols(true);
+  }
+}, 2500);
 
 setInterval(() => {
   if (getActiveTickerAllApiKey() && mt5Accounts.length > 0) {
     void syncAllFromCloudProvider(true);
   }
 }, 20000);
-
-setInterval(() => {
-  if (tradingRobots.some(r => r.status === 'running')) {
-    void runLiveStrategyCycle();
-  }
-}, 12000);
 
 async function startServer() {
   const app = express();
@@ -1221,6 +1706,10 @@ async function startServer() {
       title: `TickerAll Session Connected (${result.account.accountType})`,
       message: `Connected ${result.account.platform?.toUpperCase() || 'MT5'} #${result.account.login} on ${result.account.server} (ID: ${result.account.externalAccountId}) | Balance: ${result.account.balance} ${result.account.currency} | Equity: ${result.account.equity} ${result.account.currency}.`,
     });
+
+    // Immediately sync symbols, pending orders, and preload >=100 historical candles for instant EA execution
+    void refreshLiveSymbols(true).then(() => preloadCandlesForActiveSymbols(true));
+    void syncPendingOrdersForOnlineAccounts();
 
     res.json({
       success: true,
@@ -1570,8 +2059,8 @@ async function startServer() {
         message: `${robot.displayName} (${robot.strategy}) started on #${selectedVerifiedAccount.login} | ${sizingDesc} | SL ${robot.settings.stopLossPoints} / TP ${robot.settings.takeProfit1Points} pts | Symbols: ${robot.assignedSymbols.join(', ')}.`,
       });
 
-      // Kick off an immediate strategy evaluation pass
-      void runLiveStrategyCycle(robot.id);
+      // Immediately warm >=100 historical candles and run first live evaluation pass
+      void preloadCandlesForActiveSymbols(false).then(() => runLiveStrategyCycle(robot.id));
 
       return res.json({
         success: true,
@@ -1610,14 +2099,20 @@ async function startServer() {
     nextSettings.breakEvenTriggerPoints = Math.max(0, Math.round(Number(nextSettings.breakEvenTriggerPoints) || 0));
     nextSettings.trailingStopDistancePoints = Math.max(0, Math.round(Number(nextSettings.trailingStopDistancePoints) || 0));
     nextSettings.lotType = nextSettings.lotType === 'risk_percent' ? 'risk_percent' : 'fixed';
+    nextSettings.signalSensitivity = nextSettings.signalSensitivity === 'aggressive' ? 'aggressive' : 'normal';
 
     robot.settings = nextSettings;
     addLog({
       robotId: robot.id,
       level: 'info',
       title: 'Strategy & Lot Settings Updated',
-      message: `${robot.displayName}: ${nextSettings.lotType === 'fixed' ? `${nextSettings.fixedLot.toFixed(2)} Lots` : `${nextSettings.riskPercent}% Risk`} | SL ${nextSettings.stopLossPoints} / TP ${nextSettings.takeProfit1Points} pts | Max Open: ${nextSettings.maxOpenTrades}.`,
+      message: `${robot.displayName}: ${nextSettings.lotType === 'fixed' ? `${nextSettings.fixedLot.toFixed(2)} Lots` : `${nextSettings.riskPercent}% Risk`} | Sensitivity: ${nextSettings.signalSensitivity.toUpperCase()} | SL ${nextSettings.stopLossPoints} / TP ${nextSettings.takeProfit1Points} pts | Max Open: ${nextSettings.maxOpenTrades}.`,
     });
+
+    // Re-evaluate right away if this robot is currently running
+    if (robot.status === 'running') {
+      void runLiveStrategyCycle(robot.id);
+    }
     res.json({ success: true, robot });
   });
 
@@ -1633,7 +2128,8 @@ async function startServer() {
         registerCustomSymbolName(sym);
       }
     }
-    void refreshLiveSymbols(true);
+    // Immediately refresh ticks and preload >=100 historical candles for the newly assigned symbols
+    void refreshLiveSymbols(true).then(() => preloadCandlesForActiveSymbols(true));
     addLog({
       robotId: robot.id,
       level: 'info',
@@ -1725,11 +2221,249 @@ async function startServer() {
     }
   });
 
-  // ==================== POSITIONS & CLOUD EXECUTION ====================
+  // ==================== POSITIONS, PENDING ORDERS, TEST ORDERS & DEBUG CONSOLE ====================
   app.get('/api/mt5/positions', (req: Request, res: Response) => {
     const mode = userProfile.activeTradingMode;
     const filtered = openPositions.filter(p => !p.accountType || p.accountType === mode);
     res.json({ success: true, positions: filtered });
+  });
+
+  app.get('/api/mt5/pending-orders', (req: Request, res: Response) => {
+    const mode = userProfile.activeTradingMode;
+    const filtered = pendingOrders.filter(o => !o.accountType || o.accountType === mode);
+    res.json({ success: true, pendingOrders: filtered });
+  });
+
+  app.delete('/api/mt5/pending-orders/:ticket', async (req: Request, res: Response) => {
+    const rawTicket = String(req.params.ticket || '').trim();
+    const ticketNum = parseInt(rawTicket, 10);
+    const ord = pendingOrders.find(
+      o => o.ticket === ticketNum || o.externalOrderId === rawTicket
+    );
+    if (!ord) {
+      return res.status(404).json({ success: false, error: 'Pending order not found.' });
+    }
+
+    const targetAccount =
+      mt5Accounts.find(a => a.id === ord.accountId) || mt5Accounts.find(isAccountVerifiedAndOnline);
+    if (!targetAccount || !isAccountVerifiedAndOnline(targetAccount)) {
+      return res.status(400).json({
+        success: false,
+        error: `No online ${brokerApiConfig.providerLabel} account connected to cancel pending order.`,
+      });
+    }
+
+    const orderRef = ord.externalOrderId || ord.ticket;
+    addDebugEvent({
+      tag: 'API REQUEST',
+      robotId: ord.robotId === 'MANUAL' ? 'TEST' : ord.robotId,
+      symbol: ord.symbol,
+      status: 'info',
+      message: `DELETE /v1/accounts/${targetAccount.externalAccountId}/orders/${orderRef}`,
+    });
+
+    const cancelRes = await cancelPendingOrderViaProvider(
+      brokerApiConfig,
+      getActiveTickerAllApiKey(),
+      targetAccount,
+      orderRef
+    );
+
+    if (!cancelRes.ok) {
+      addDebugEvent({
+        tag: 'API RESPONSE',
+        robotId: ord.robotId === 'MANUAL' ? 'TEST' : ord.robotId,
+        symbol: ord.symbol,
+        status: 'error',
+        message: `HTTP ${cancelRes.status ?? 400} Cancel Failed: ${cancelRes.error || 'Broker rejected cancellation.'}`,
+        payload: cancelRes.raw,
+      });
+      const httpStatus = cancelRes.status && cancelRes.status >= 400 ? cancelRes.status : 400;
+      return res.status(httpStatus).json({
+        success: false,
+        error: cancelRes.error || 'Failed to cancel pending order.',
+        errorCode: cancelRes.errorCode,
+      });
+    }
+
+    pendingOrders = pendingOrders.filter(o => o.ticket !== ord.ticket);
+    addDebugEvent({
+      tag: 'API RESPONSE',
+      robotId: ord.robotId === 'MANUAL' ? 'TEST' : ord.robotId,
+      symbol: ord.symbol,
+      status: 'ok',
+      message: `HTTP ${cancelRes.status ?? 200} Pending Order #${ord.ticket} (${ord.type} ${ord.symbol}) cancelled.`,
+      payload: cancelRes.raw,
+    });
+    addLog({
+      robotId: ord.robotId === 'MANUAL' ? 'SYSTEM' : ord.robotId,
+      level: 'execution',
+      title: `Pending Order Cancelled #${ord.ticket}`,
+      message: `Cancelled ${ord.type} ${ord.symbol} (${ord.lots} lots @ ${ord.price}).`,
+    });
+
+    res.json({ success: true, ticket: ord.ticket, pendingOrders });
+  });
+
+  app.get('/api/mt5/debug-console', (req: Request, res: Response) => {
+    const limit = Math.min(250, Math.max(10, parseInt(String(req.query.limit || '120'), 10) || 120));
+    res.json({
+      success: true,
+      events: executionDebugEvents.slice(0, limit),
+    });
+  });
+
+  app.delete('/api/mt5/debug-console', (req: Request, res: Response) => {
+    executionDebugEvents = [];
+    res.json({ success: true, events: [] });
+  });
+
+  app.post('/api/mt5/orders/test', async (req: Request, res: Response) => {
+    const { mode, symbol: requestedSymbol, volume: rawVol } = req.body || {};
+    const validModes = ['market_buy', 'limit_order', 'limit_buy', 'limit_sell'];
+    const resolvedMode = validModes.includes(String(mode)) ? String(mode) : 'market_buy';
+
+    const verifiedAccount =
+      mt5Accounts.find(a => isAccountVerifiedAndOnline(a) && a.accountType === userProfile.activeTradingMode) ||
+      mt5Accounts.find(isAccountVerifiedAndOnline) ||
+      null;
+
+    if (!verifiedAccount) {
+      const msg = 'No verified online MT4/MT5 demo or live account connected. Connect your TickerAll account first.';
+      addDebugEvent({
+        tag: 'API RESPONSE',
+        robotId: 'TEST',
+        symbol: requestedSymbol ? String(requestedSymbol) : undefined,
+        status: 'error',
+        message: `Test Order Blocked (400): ${msg}`,
+      });
+      return res.status(400).json({
+        success: false,
+        errorCode: 'NO_VERIFIED_ACCOUNT',
+        error: msg,
+        debugEvents: executionDebugEvents.slice(0, 30),
+      });
+    }
+
+    if (!getActiveTickerAllApiKey()) {
+      const msg = 'TICKERALL_API_KEY is not configured on the backend server.';
+      addDebugEvent({
+        tag: 'API RESPONSE',
+        robotId: 'TEST',
+        status: 'error',
+        message: `Test Order Blocked (401): ${msg}`,
+      });
+      return res.status(401).json({
+        success: false,
+        errorCode: 'MISSING_API_KEY',
+        error: msg,
+        debugEvents: executionDebugEvents.slice(0, 30),
+      });
+    }
+
+    // Ensure fresh live bid/ask before firing the test order
+    const allSyms = getSyncedSymbolsSnapshot();
+    let spec: MarketSymbol | undefined =
+      (requestedSymbol ? getSymbolSpec(String(requestedSymbol).trim()) : undefined) ||
+      getSymbolSpec('XAUUSD') ||
+      allSyms.find(s => s.syncStatus === 'synced' && s.bid !== null) ||
+      allSyms[0];
+
+    if (!spec || spec.bid === null) {
+      await refreshLiveSymbols(true);
+      spec =
+        (requestedSymbol ? getSymbolSpec(String(requestedSymbol).trim()) : undefined) ||
+        getSymbolSpec('XAUUSD') ||
+        getSyncedSymbolsSnapshot().find(s => s.syncStatus === 'synced' && s.bid !== null);
+    }
+
+    if (!spec || spec.bid === null) {
+      const msg = `Symbol ${requestedSymbol || 'XAUUSD'} does not have a live bid/ask tick yet. Resync symbols first.`;
+      addDebugEvent({
+        tag: 'API RESPONSE',
+        robotId: 'TEST',
+        symbol: requestedSymbol ? String(requestedSymbol) : 'XAUUSD',
+        status: 'error',
+        message: `Test Order Blocked (400): ${msg}`,
+      });
+      return res.status(400).json({
+        success: false,
+        errorCode: 'SYMBOL_NOT_SYNCED',
+        error: msg,
+        debugEvents: executionDebugEvents.slice(0, 30),
+      });
+    }
+
+    const resolvedSpec = spec;
+    const volume = formatOrderVolume(
+      rawVol !== undefined ? parseFloat(String(rawVol)) : 0.01,
+      resolvedSpec.minLot ?? 0.01,
+      resolvedSpec.maxLot ?? 100,
+      resolvedSpec.lotStep ?? 0.01
+    );
+
+    const digits = resolvedSpec.digits ?? 2;
+    const effPt = getEffectivePointSize(resolvedSpec, resolvedSpec.bid!);
+    const liveBid = resolvedSpec.bid!;
+    const liveAsk = resolvedSpec.ask ?? liveBid;
+
+    const isLimit = resolvedMode !== 'market_buy';
+    const side: 'BUY' | 'SELL' = resolvedMode === 'limit_sell' ? 'SELL' : 'BUY';
+    const orderType: 'market' | 'limit' = isLimit ? 'limit' : 'market';
+
+    const entryPrice = isLimit
+      ? roundToTickSize(
+          side === 'BUY' ? liveAsk - effPt * 120 : liveBid + effPt * 120,
+          digits,
+          resolvedSpec.pointSize
+        )
+      : side === 'BUY'
+        ? liveAsk
+        : liveBid;
+
+    const stopLoss = roundToTickSize(
+      side === 'BUY' ? entryPrice - effPt * 250 : entryPrice + effPt * 250,
+      digits,
+      resolvedSpec.pointSize
+    );
+    const takeProfit = roundToTickSize(
+      side === 'BUY' ? entryPrice + effPt * 500 : entryPrice - effPt * 500,
+      digits,
+      resolvedSpec.pointSize
+    );
+
+    const execRes = await executeOrderPipeline({
+      account: verifiedAccount,
+      robotId: 'MANUAL',
+      spec: resolvedSpec,
+      side,
+      orderType,
+      volume,
+      price: isLimit ? entryPrice : undefined,
+      stopLoss,
+      takeProfit,
+      reason: isLimit ? `Manual Test ${side}_LIMIT (${volume} lots)` : `Manual Test Market ${side} (${volume} lots)`,
+      isTest: true,
+    });
+
+    if (!execRes.ok) {
+      const httpStatus = execRes.orderResult.status && execRes.orderResult.status >= 400 ? execRes.orderResult.status : 400;
+      return res.status(httpStatus).json({
+        success: false,
+        errorCode: execRes.orderResult.errorCode,
+        error: execRes.orderResult.error || 'Broker rejected test order.',
+        orderResult: execRes.orderResult,
+        debugEvents: executionDebugEvents.slice(0, 30),
+      });
+    }
+
+    return res.json({
+      success: true,
+      orderResult: execRes.orderResult,
+      position: execRes.position,
+      pendingOrder: execRes.pendingOrder,
+      debugEvents: executionDebugEvents.slice(0, 30),
+    });
   });
 
   app.post('/api/mt5/positions/close', async (req: Request, res: Response) => {

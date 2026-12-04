@@ -156,6 +156,42 @@ export const RobotSettingsModal: React.FC = () => {
                   </select>
                 </div>
               </div>
+
+              {/* Signal Sensitivity / Scalping Mode */}
+              <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-[#0F172A] dark:text-white">
+                    Signal Sensitivity / Scalping Mode
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-zinc-400">
+                    Aggressive triggers faster market &amp; limit/stop demo entries on immediate EMA/CRT/Straddle setups.
+                  </p>
+                </div>
+                <div className="inline-flex rounded-xl p-0.5 bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => updateField('signalSensitivity', 'normal')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase transition-colors ${
+                      (form.signalSensitivity || 'normal') === 'normal'
+                        ? 'bg-slate-900 dark:bg-zinc-700 text-white'
+                        : 'text-slate-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    Normal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateField('signalSensitivity', 'aggressive')}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold uppercase transition-colors ${
+                      form.signalSensitivity === 'aggressive'
+                        ? 'bg-amber-500 text-black'
+                        : 'text-slate-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    Aggressive (Scalp)
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 

@@ -212,21 +212,23 @@ export function evaluateCRTSignal(
     };
   }
 
-  // Sweep threshold scaled to symbol pointSize (pip = 10 points on 5/3-digit FX, 10 points on 2-digit metals)
-  const pipMultiplier = symbolSpec.digits === 5 || symbolSpec.digits === 3 ? 10 : 10;
+  const aggressive = settings.signalSensitivity === 'aggressive';
+  const digits = symbolSpec.digits ?? 2;
+  const effPt = getEffectivePointSize(symbolSpec, curr.close);
+
+  // Sweep threshold scaled to symbol pointSize
+  const pipMultiplier = 10;
   const sweepThreshold = Math.min(
-    rangeSpan * 0.25,
-    Math.max(symbolSpec.pointSize * 3, (settings.crtSweepThresholdPips ?? 8) * symbolSpec.pointSize * pipMultiplier * 0.2)
+    rangeSpan * (aggressive ? 0.12 : 0.25),
+    Math.max(symbolSpec.pointSize * 2, (settings.crtSweepThresholdPips ?? 8) * symbolSpec.pointSize * pipMultiplier * (aggressive ? 0.08 : 0.2))
   );
 
-  // Bullish Liquidity Sweep below rangeLow + Displacement close back inside range
+  // Bullish Liquidity Sweep below rangeLow + Displacement close back inside range -> MARKET BUY
   const sweptLow = Math.min(prev.low, curr.low) < rangeLow - sweepThreshold;
   const closedBackInsideBull = curr.close > rangeLow && curr.close > curr.open;
   const bullBodyRatio = (curr.close - curr.open) / Math.max(curr.high - curr.low, symbolSpec.pointSize);
-  const bullDisplacement = bullBodyRatio >= 0.42 && curr.close > prev.open;
-
-  // Optional Inverse FVG / FVG confirmation (3-candle displacement gap or strong engulfing)
-  const bullIFVG = !settings.crtDetectIFVG || curr.close > prev2.high || curr.low > prev2.high || curr.close > (rangeLow + rangeSpan * 0.22);
+  const bullDisplacement = bullBodyRatio >= (aggressive ? 0.28 : 0.42) && (aggressive || curr.close > prev.open);
+  const bullIFVG = !settings.crtDetectIFVG || aggressive || curr.close > prev2.high || curr.low > prev2.high || curr.close > (rangeLow + rangeSpan * 0.22);
 
   if (sweptLow && closedBackInsideBull && bullDisplacement && bullIFVG) {
     const { stopLoss, takeProfit } = calculateSlTpPrices('BUY', curr.close, settings, symbolSpec);
@@ -234,12 +236,13 @@ export function evaluateCRTSignal(
       robotId: 'crt_ai',
       symbol: symbolSpec.symbol,
       action: 'BUY',
+      orderType: 'market',
       confidence: 86,
-      reason: `Bullish CRT sweep below ${rangeLow.toFixed(symbolSpec.digits)} + displacement close back inside range (${curr.close.toFixed(symbolSpec.digits)})${settings.crtDetectIFVG ? ' + IFVG' : ''}.`,
+      reason: `CRT Range [${rangeLow.toFixed(digits)}–${rangeHigh.toFixed(digits)}]: Bullish liquidity sweep below ${rangeLow.toFixed(digits)} + displacement close (${curr.close.toFixed(digits)}) -> MARKET BUY SIGNAL.`,
       metrics: {
-        rangeHigh: Number(rangeHigh.toFixed(symbolSpec.digits)),
-        rangeLow: Number(rangeLow.toFixed(symbolSpec.digits)),
-        sweepLow: Number(Math.min(prev.low, curr.low).toFixed(symbolSpec.digits)),
+        rangeHigh: Number(rangeHigh.toFixed(digits)),
+        rangeLow: Number(rangeLow.toFixed(digits)),
+        sweepLow: Number(Math.min(prev.low, curr.low).toFixed(digits)),
       },
       entryPrice: curr.close,
       stopLoss,
@@ -248,12 +251,12 @@ export function evaluateCRTSignal(
     };
   }
 
-  // Bearish Liquidity Sweep above rangeHigh + Displacement close back inside range
+  // Bearish Liquidity Sweep above rangeHigh + Displacement close back inside range -> MARKET SELL
   const sweptHigh = Math.max(prev.high, curr.high) > rangeHigh + sweepThreshold;
   const closedBackInsideBear = curr.close < rangeHigh && curr.close < curr.open;
   const bearBodyRatio = (curr.open - curr.close) / Math.max(curr.high - curr.low, symbolSpec.pointSize);
-  const bearDisplacement = bearBodyRatio >= 0.42 && curr.close < prev.open;
-  const bearIFVG = !settings.crtDetectIFVG || curr.close < prev2.low || curr.high < prev2.low || curr.close < (rangeHigh - rangeSpan * 0.22);
+  const bearDisplacement = bearBodyRatio >= (aggressive ? 0.28 : 0.42) && (aggressive || curr.close < prev.open);
+  const bearIFVG = !settings.crtDetectIFVG || aggressive || curr.close < prev2.low || curr.high < prev2.low || curr.close < (rangeHigh - rangeSpan * 0.22);
 
   if (sweptHigh && closedBackInsideBear && bearDisplacement && bearIFVG) {
     const { stopLoss, takeProfit } = calculateSlTpPrices('SELL', curr.close, settings, symbolSpec);
@@ -261,14 +264,65 @@ export function evaluateCRTSignal(
       robotId: 'crt_ai',
       symbol: symbolSpec.symbol,
       action: 'SELL',
+      orderType: 'market',
       confidence: 86,
-      reason: `Bearish CRT sweep above ${rangeHigh.toFixed(symbolSpec.digits)} + displacement close back inside range (${curr.close.toFixed(symbolSpec.digits)})${settings.crtDetectIFVG ? ' + IFVG' : ''}.`,
+      reason: `CRT Range [${rangeLow.toFixed(digits)}–${rangeHigh.toFixed(digits)}]: Bearish liquidity sweep above ${rangeHigh.toFixed(digits)} + displacement close (${curr.close.toFixed(digits)}) -> MARKET SELL SIGNAL.`,
       metrics: {
-        rangeHigh: Number(rangeHigh.toFixed(symbolSpec.digits)),
-        rangeLow: Number(rangeLow.toFixed(symbolSpec.digits)),
-        sweepHigh: Number(Math.max(prev.high, curr.high).toFixed(symbolSpec.digits)),
+        rangeHigh: Number(rangeHigh.toFixed(digits)),
+        rangeLow: Number(rangeLow.toFixed(digits)),
+        sweepHigh: Number(Math.max(prev.high, curr.high).toFixed(digits)),
       },
       entryPrice: curr.close,
+      stopLoss,
+      takeProfit,
+      evaluatedAt,
+    };
+  }
+
+  // CRT Range Edge Limit Re-entry (BUY_LIMIT at discount / SELL_LIMIT at premium)
+  const midRange = (rangeHigh + rangeLow) / 2;
+  const minLimitDist = Math.max(effPt * 12, rangeSpan * 0.12);
+
+  if (aggressive && curr.close > rangeLow + minLimitDist && curr.close <= midRange && curr.close >= prev.close) {
+    const limitPrice = Number(Math.min(curr.close - effPt * 10, rangeLow + rangeSpan * 0.1).toFixed(digits));
+    const { stopLoss, takeProfit } = calculateSlTpPrices('BUY', limitPrice, settings, symbolSpec);
+    return {
+      robotId: 'crt_ai',
+      symbol: symbolSpec.symbol,
+      action: 'BUY',
+      orderType: 'limit',
+      limitPrice,
+      confidence: 78,
+      reason: `CRT Aggressive Discount Zone: Price ${curr.close.toFixed(digits)} in lower half of [${rangeLow.toFixed(digits)}–${rangeHigh.toFixed(digits)}] -> BUY_LIMIT @ ${limitPrice.toFixed(digits)}.`,
+      metrics: {
+        rangeHigh: Number(rangeHigh.toFixed(digits)),
+        rangeLow: Number(rangeLow.toFixed(digits)),
+        limitPrice,
+      },
+      entryPrice: limitPrice,
+      stopLoss,
+      takeProfit,
+      evaluatedAt,
+    };
+  }
+
+  if (aggressive && curr.close < rangeHigh - minLimitDist && curr.close > midRange && curr.close <= prev.close) {
+    const limitPrice = Number(Math.max(curr.close + effPt * 10, rangeHigh - rangeSpan * 0.1).toFixed(digits));
+    const { stopLoss, takeProfit } = calculateSlTpPrices('SELL', limitPrice, settings, symbolSpec);
+    return {
+      robotId: 'crt_ai',
+      symbol: symbolSpec.symbol,
+      action: 'SELL',
+      orderType: 'limit',
+      limitPrice,
+      confidence: 78,
+      reason: `CRT Aggressive Premium Zone: Price ${curr.close.toFixed(digits)} in upper half of [${rangeLow.toFixed(digits)}–${rangeHigh.toFixed(digits)}] -> SELL_LIMIT @ ${limitPrice.toFixed(digits)}.`,
+      metrics: {
+        rangeHigh: Number(rangeHigh.toFixed(digits)),
+        rangeLow: Number(rangeLow.toFixed(digits)),
+        limitPrice,
+      },
+      entryPrice: limitPrice,
       stopLoss,
       takeProfit,
       evaluatedAt,
@@ -280,11 +334,11 @@ export function evaluateCRTSignal(
     symbol: symbolSpec.symbol,
     action: 'HOLD',
     confidence: 0,
-    reason: `No CRT liquidity sweep & re-entry inside ${settings.crtTimeframe || '4H'} range [${rangeLow.toFixed(symbolSpec.digits)} – ${rangeHigh.toFixed(symbolSpec.digits)}].`,
+    reason: `CRT [${settings.signalSensitivity || 'normal'}]: Price ${curr.close.toFixed(digits)} inside range [${rangeLow.toFixed(digits)}–${rangeHigh.toFixed(digits)}], no sweep & displacement yet.`,
     metrics: {
-      rangeHigh: Number(rangeHigh.toFixed(symbolSpec.digits)),
-      rangeLow: Number(rangeLow.toFixed(symbolSpec.digits)),
-      price: Number(curr.close.toFixed(symbolSpec.digits)),
+      rangeHigh: Number(rangeHigh.toFixed(digits)),
+      rangeLow: Number(rangeLow.toFixed(digits)),
+      price: Number(curr.close.toFixed(digits)),
     },
     evaluatedAt,
   };
@@ -351,21 +405,25 @@ export function evaluateStraddleSignal(
   const atr = atrSeries[index];
 
   // Dynamic straddle offset: respect pendingOrderDistancePoints capped sensibly against ATR
-  const configuredOffset = Math.max(10, settings.pendingOrderDistancePoints ?? 120) * symbolSpec.pointSize;
-  const dynamicBuffer = Math.min(configuredOffset, atr * 0.45);
+  const aggressive = settings.signalSensitivity === 'aggressive';
+  const digits = symbolSpec.digits ?? 2;
+  const effPt = getEffectivePointSize(symbolSpec, curr.close);
+  const configuredOffset = Math.max(10, settings.pendingOrderDistancePoints ?? 120) * effPt;
+  const dynamicBuffer = Math.min(configuredOffset, atr * 0.55);
   const upperTrigger = boxHigh + dynamicBuffer * 0.25;
   const lowerTrigger = boxLow - dynamicBuffer * 0.25;
 
   // Detect compression (box is calm relative to ATR) followed by decisive breakout expansion
-  const isCompressed = boxHigh - boxLow <= atr * 4.2;
+  const isCompressed = boxHigh - boxLow <= atr * (aggressive ? 6.5 : 4.2);
   const currRange = curr.high - curr.low;
-  const hasExpansion = currRange >= boxAvgRange * 1.15;
+  const hasExpansion = currRange >= boxAvgRange * (aggressive ? 0.85 : 1.15);
   const mode = settings.straddleMode || 'rejection_confirmed';
 
-  // Upper breakout (BUY)
+  // Upper breakout (MARKET BUY)
   const brokeAbove = curr.close > upperTrigger && curr.close > curr.open;
   const bullRejectionConfirmed =
     mode === 'traditional_breakout' ||
+    aggressive ||
     (curr.low <= boxHigh + dynamicBuffer * 0.4 && (curr.close - curr.open) > (curr.high - curr.close) * 0.9) ||
     prev.low < boxHigh;
 
@@ -375,12 +433,13 @@ export function evaluateStraddleSignal(
       robotId: 'straddle_ai',
       symbol: symbolSpec.symbol,
       action: 'BUY',
+      orderType: 'market',
       confidence: 84,
-      reason: `Straddle BUY breakout above box ${boxHigh.toFixed(symbolSpec.digits)} (${mode === 'rejection_confirmed' ? 'rejection-confirmed' : 'traditional breakout'}, expansion ${(currRange / Math.max(boxAvgRange, symbolSpec.pointSize)).toFixed(2)}x).`,
+      reason: `Straddle BUY breakout above box ${boxHigh.toFixed(digits)} (${mode === 'rejection_confirmed' ? 'rejection-confirmed' : 'traditional'}, expansion ${(currRange / Math.max(boxAvgRange, symbolSpec.pointSize)).toFixed(2)}x) -> MARKET BUY SIGNAL.`,
       metrics: {
-        boxHigh: Number(boxHigh.toFixed(symbolSpec.digits)),
-        boxLow: Number(boxLow.toFixed(symbolSpec.digits)),
-        atr: Number(atr.toFixed(symbolSpec.digits)),
+        boxHigh: Number(boxHigh.toFixed(digits)),
+        boxLow: Number(boxLow.toFixed(digits)),
+        atr: Number(atr.toFixed(digits)),
       },
       entryPrice: curr.close,
       stopLoss,
@@ -389,10 +448,11 @@ export function evaluateStraddleSignal(
     };
   }
 
-  // Lower breakout (SELL)
+  // Lower breakout (MARKET SELL)
   const brokeBelow = curr.close < lowerTrigger && curr.close < curr.open;
   const bearRejectionConfirmed =
     mode === 'traditional_breakout' ||
+    aggressive ||
     (curr.high >= boxLow - dynamicBuffer * 0.4 && (curr.open - curr.close) > (curr.close - curr.low) * 0.9) ||
     prev.high > boxLow;
 
@@ -402,16 +462,54 @@ export function evaluateStraddleSignal(
       robotId: 'straddle_ai',
       symbol: symbolSpec.symbol,
       action: 'SELL',
+      orderType: 'market',
       confidence: 84,
-      reason: `Straddle SELL breakout below box ${boxLow.toFixed(symbolSpec.digits)} (${mode === 'rejection_confirmed' ? 'rejection-confirmed' : 'traditional breakout'}, expansion ${(currRange / Math.max(boxAvgRange, symbolSpec.pointSize)).toFixed(2)}x).`,
+      reason: `Straddle SELL breakout below box ${boxLow.toFixed(digits)} (${mode === 'rejection_confirmed' ? 'rejection-confirmed' : 'traditional'}, expansion ${(currRange / Math.max(boxAvgRange, symbolSpec.pointSize)).toFixed(2)}x) -> MARKET SELL SIGNAL.`,
       metrics: {
-        boxHigh: Number(boxHigh.toFixed(symbolSpec.digits)),
-        boxLow: Number(boxLow.toFixed(symbolSpec.digits)),
-        atr: Number(atr.toFixed(symbolSpec.digits)),
+        boxHigh: Number(boxHigh.toFixed(digits)),
+        boxLow: Number(boxLow.toFixed(digits)),
+        atr: Number(atr.toFixed(digits)),
       },
       entryPrice: curr.close,
       stopLoss,
       takeProfit,
+      evaluatedAt,
+    };
+  }
+
+  // Traditional Straddle OR Aggressive Coiled Box: place paired pending BUY_STOP + SELL_STOP orders!
+  if ((mode === 'traditional_breakout' || aggressive) && isCompressed && curr.close > boxLow && curr.close < boxHigh) {
+    const minStopDist = Math.max(effPt * 15, dynamicBuffer);
+    const buyStopPrice = Number(Math.max(boxHigh + effPt * 5, curr.close + minStopDist).toFixed(digits));
+    const sellStopPrice = Number(Math.max(effPt * 5, Math.min(boxLow - effPt * 5, curr.close - minStopDist)).toFixed(digits));
+    const buySlTp = calculateSlTpPrices('BUY', buyStopPrice, settings, symbolSpec);
+    const sellSlTp = calculateSlTpPrices('SELL', sellStopPrice, settings, symbolSpec);
+
+    return {
+      robotId: 'straddle_ai',
+      symbol: symbolSpec.symbol,
+      action: 'BUY',
+      orderType: 'stop',
+      limitPrice: buyStopPrice,
+      secondaryOrder: {
+        side: 'SELL',
+        orderType: 'stop',
+        price: sellStopPrice,
+        stopLoss: sellSlTp.stopLoss,
+        takeProfit: sellSlTp.takeProfit,
+      },
+      confidence: 80,
+      reason: `Straddle Coiled Box [${boxLow.toFixed(digits)}–${boxHigh.toFixed(digits)}], ATR ${atr.toFixed(digits)} -> PENDING BUY_STOP @ ${buyStopPrice.toFixed(digits)} & SELL_STOP @ ${sellStopPrice.toFixed(digits)}.`,
+      metrics: {
+        boxHigh: Number(boxHigh.toFixed(digits)),
+        boxLow: Number(boxLow.toFixed(digits)),
+        buyStop: buyStopPrice,
+        sellStop: sellStopPrice,
+        atr: Number(atr.toFixed(digits)),
+      },
+      entryPrice: buyStopPrice,
+      stopLoss: buySlTp.stopLoss,
+      takeProfit: buySlTp.takeProfit,
       evaluatedAt,
     };
   }
@@ -421,10 +519,11 @@ export function evaluateStraddleSignal(
     symbol: symbolSpec.symbol,
     action: 'HOLD',
     confidence: 0,
-    reason: `Price ${curr.close.toFixed(symbolSpec.digits)} inside straddle zone [${lowerTrigger.toFixed(symbolSpec.digits)} – ${upperTrigger.toFixed(symbolSpec.digits)}]. Awaiting breakout.`,
+    reason: `Straddle [${settings.signalSensitivity || 'normal'}]: Price ${curr.close.toFixed(digits)} inside [${lowerTrigger.toFixed(digits)}–${upperTrigger.toFixed(digits)}], ATR ${atr.toFixed(digits)}. Awaiting breakout.`,
     metrics: {
-      upperTrigger: Number(upperTrigger.toFixed(symbolSpec.digits)),
-      lowerTrigger: Number(lowerTrigger.toFixed(symbolSpec.digits)),
+      upperTrigger: Number(upperTrigger.toFixed(digits)),
+      lowerTrigger: Number(lowerTrigger.toFixed(digits)),
+      atr: Number(atr.toFixed(digits)),
     },
     evaluatedAt,
   };
@@ -476,24 +575,34 @@ export function evaluateEMAScalperSignal(
   const rsiThreshold = Math.min(Math.max(settings.rsiThreshold || 52, 45), 65);
   const atrNow = atr[index];
 
-  // Optional ATR volatility filter: skip dead flat candles
-  if (settings.atrFilterEnabled && Number.isFinite(atrNow) && curr.high - curr.low < atrNow * 0.3) {
+  const aggressive = settings.signalSensitivity === 'aggressive';
+  const digits = symbolSpec.digits ?? 2;
+  const fastP = settings.emaFast || 9;
+  const medP = settings.emaMedium || 21;
+
+  // Optional ATR volatility filter: skip dead flat candles in Normal mode
+  if (!aggressive && settings.atrFilterEnabled && Number.isFinite(atrNow) && curr.high - curr.low < atrNow * 0.3) {
     return {
       robotId: 'ema_ai',
       symbol: symbolSpec.symbol,
       action: 'HOLD',
       confidence: 0,
-      reason: `Skipped: Low volatility candle below ATR filter threshold.`,
-      metrics: { rsi: Number(rsiNow.toFixed(1)) },
+      reason: `Skipped: Low volatility candle below ATR filter (EMA${fastP}=${fNow.toFixed(digits)}, EMA${medP}=${mNow.toFixed(digits)}, RSI=${rsiNow.toFixed(1)}).`,
+      metrics: {
+        emaFast: Number(fNow.toFixed(digits)),
+        emaMed: Number(mNow.toFixed(digits)),
+        emaSlow: Number(sNow.toFixed(digits)),
+        rsi: Number(rsiNow.toFixed(1)),
+      },
       evaluatedAt,
     };
   }
 
-  const htfBull = !settings.htfTrendFilter || sNow >= sPrev;
-  const htfBear = !settings.htfTrendFilter || sNow <= sPrev;
+  const htfBull = !settings.htfTrendFilter || aggressive || sNow >= sPrev;
+  const htfBear = !settings.htfTrendFilter || aggressive || sNow <= sPrev;
 
-  // Bullish Crossover OR Pullback bounce in stacked bullish trend
-  const bullCross = fPrev <= mPrev && fNow > mNow && curr.close > sNow;
+  // Bullish Crossover, Pullback bounce, or Aggressive Trend Alignment
+  const bullCross = fPrev <= mPrev && fNow > mNow && (aggressive || curr.close > sNow);
   const bullPullback =
     fNow > mNow &&
     mNow > sNow &&
@@ -501,19 +610,22 @@ export function evaluateEMAScalperSignal(
     curr.close > fNow &&
     curr.close > curr.open &&
     curr.close > prev.high;
+  const bullAggressiveScalp = aggressive && fNow > mNow && curr.close >= fNow && rsiNow >= 46 && rsiNow <= 92;
 
-  if ((bullCross || bullPullback) && htfBull && rsiNow >= rsiThreshold && rsiNow <= 76) {
+  if ((bullCross || bullPullback || bullAggressiveScalp) && htfBull && (aggressive || (rsiNow >= rsiThreshold && rsiNow <= 76))) {
     const { stopLoss, takeProfit } = calculateSlTpPrices('BUY', curr.close, settings, symbolSpec);
+    const triggerKind = bullCross ? 'bullish crossover' : bullPullback ? 'trend pullback bounce' : 'aggressive trend scalp';
     return {
       robotId: 'ema_ai',
       symbol: symbolSpec.symbol,
       action: 'BUY',
-      confidence: bullCross ? 88 : 82,
-      reason: `EMA ${settings.emaFast || 9}/${settings.emaMedium || 21}/${slowPeriod} ${bullCross ? 'bullish crossover' : 'trend pullback bounce'} above Slow EMA (${sNow.toFixed(symbolSpec.digits)}), RSI ${rsiNow.toFixed(1)}.`,
+      orderType: 'market',
+      confidence: bullCross ? 88 : bullPullback ? 82 : 76,
+      reason: `EMA${fastP} (${fNow.toFixed(digits)}) > EMA${medP} (${mNow.toFixed(digits)}) [${triggerKind}], RSI ${rsiNow.toFixed(1)} -> BUY SIGNAL.`,
       metrics: {
-        emaFast: Number(fNow.toFixed(symbolSpec.digits)),
-        emaMed: Number(mNow.toFixed(symbolSpec.digits)),
-        emaSlow: Number(sNow.toFixed(symbolSpec.digits)),
+        emaFast: Number(fNow.toFixed(digits)),
+        emaMed: Number(mNow.toFixed(digits)),
+        emaSlow: Number(sNow.toFixed(digits)),
         rsi: Number(rsiNow.toFixed(1)),
       },
       entryPrice: curr.close,
@@ -523,8 +635,8 @@ export function evaluateEMAScalperSignal(
     };
   }
 
-  // Bearish Crossover OR Pullback rejection in stacked bearish trend
-  const bearCross = fPrev >= mPrev && fNow < mNow && curr.close < sNow;
+  // Bearish Crossover, Pullback rejection, or Aggressive Trend Alignment
+  const bearCross = fPrev >= mPrev && fNow < mNow && (aggressive || curr.close < sNow);
   const bearPullback =
     fNow < mNow &&
     mNow < sNow &&
@@ -532,19 +644,22 @@ export function evaluateEMAScalperSignal(
     curr.close < fNow &&
     curr.close < curr.open &&
     curr.close < prev.low;
+  const bearAggressiveScalp = aggressive && fNow < mNow && curr.close <= fNow && rsiNow <= 54 && rsiNow >= 8;
 
-  if ((bearCross || bearPullback) && htfBear && rsiNow <= 100 - rsiThreshold && rsiNow >= 24) {
+  if ((bearCross || bearPullback || bearAggressiveScalp) && htfBear && (aggressive || (rsiNow <= 100 - rsiThreshold && rsiNow >= 24))) {
     const { stopLoss, takeProfit } = calculateSlTpPrices('SELL', curr.close, settings, symbolSpec);
+    const triggerKind = bearCross ? 'bearish crossover' : bearPullback ? 'trend pullback rejection' : 'aggressive trend scalp';
     return {
       robotId: 'ema_ai',
       symbol: symbolSpec.symbol,
       action: 'SELL',
-      confidence: bearCross ? 88 : 82,
-      reason: `EMA ${settings.emaFast || 9}/${settings.emaMedium || 21}/${slowPeriod} ${bearCross ? 'bearish crossover' : 'trend pullback rejection'} below Slow EMA (${sNow.toFixed(symbolSpec.digits)}), RSI ${rsiNow.toFixed(1)}.`,
+      orderType: 'market',
+      confidence: bearCross ? 88 : bearPullback ? 82 : 76,
+      reason: `EMA${fastP} (${fNow.toFixed(digits)}) < EMA${medP} (${mNow.toFixed(digits)}) [${triggerKind}], RSI ${rsiNow.toFixed(1)} -> SELL SIGNAL.`,
       metrics: {
-        emaFast: Number(fNow.toFixed(symbolSpec.digits)),
-        emaMed: Number(mNow.toFixed(symbolSpec.digits)),
-        emaSlow: Number(sNow.toFixed(symbolSpec.digits)),
+        emaFast: Number(fNow.toFixed(digits)),
+        emaMed: Number(mNow.toFixed(digits)),
+        emaSlow: Number(sNow.toFixed(digits)),
         rsi: Number(rsiNow.toFixed(1)),
       },
       entryPrice: curr.close,
@@ -559,11 +674,11 @@ export function evaluateEMAScalperSignal(
     symbol: symbolSpec.symbol,
     action: 'HOLD',
     confidence: 0,
-    reason: `No EMA ${settings.emaFast || 9}/${settings.emaMedium || 21}/${slowPeriod} entry setup (RSI ${rsiNow.toFixed(1)}).`,
+    reason: `EMA${fastP} (${fNow.toFixed(digits)}) ${fNow >= mNow ? '>' : '<'} EMA${medP} (${mNow.toFixed(digits)}), EMA${slowPeriod} (${sNow.toFixed(digits)}), RSI ${rsiNow.toFixed(1)} — waiting for ${aggressive ? 'candle alignment' : 'crossover/pullback'}.`,
     metrics: {
-      emaFast: Number(fNow.toFixed(symbolSpec.digits)),
-      emaMed: Number(mNow.toFixed(symbolSpec.digits)),
-      emaSlow: Number(sNow.toFixed(symbolSpec.digits)),
+      emaFast: Number(fNow.toFixed(digits)),
+      emaMed: Number(mNow.toFixed(digits)),
+      emaSlow: Number(sNow.toFixed(digits)),
       rsi: Number(rsiNow.toFixed(1)),
     },
     evaluatedAt,
@@ -583,9 +698,10 @@ export function evaluateRiskChecks(params: {
   symbolSpec: MarketSymbol;
   account: MT5Account;
   openPositions: Position[];
+  pendingOrders?: import('../types/index.ts').PendingOrder[];
   riskSettings: RiskManagementSettings;
 }): RiskCheckResult {
-  const { robot, side, symbolSpec, account, openPositions, riskSettings } = params;
+  const { robot, side, symbolSpec, account, openPositions, pendingOrders = [], riskSettings } = params;
   const s = robot.settings;
 
   // 1. Circuit breaker / daily loss limit
@@ -631,23 +747,25 @@ export function evaluateRiskChecks(params: {
     return { allowed: false, reason: 'Risk Gate: Robot configured for SELL ONLY.' };
   }
 
-  // 4. Max open trades for this robot
+  // 4. Max open trades (active positions + resting pending orders) for this robot
   const robotPositions = openPositions.filter(p => p.robotId === robot.id);
-  if (robotPositions.length >= Math.max(1, s.maxOpenTrades)) {
+  const robotPending = pendingOrders.filter(o => o.robotId === robot.id);
+  const totalExposureCount = robotPositions.length + robotPending.length;
+  if (totalExposureCount >= Math.max(1, s.maxOpenTrades)) {
     return {
       allowed: false,
-      reason: `Risk Gate: Max open trades (${s.maxOpenTrades}) reached for ${robot.displayName}.`,
+      reason: `Risk Gate: Max open trades (${s.maxOpenTrades}) reached for ${robot.displayName} (${robotPositions.length} open + ${robotPending.length} pending).`,
     };
   }
 
-  // 5. Avoid stacking duplicate direction on same symbol for same robot
-  const hasSameSymbol = robotPositions.some(
-    p => normalizeBrokerSymbolName(p.symbol) === normalizeBrokerSymbolName(symbolSpec.symbol)
-  );
-  if (hasSameSymbol) {
+  // 5. Avoid stacking duplicate exposure on same symbol for same robot
+  const normSym = normalizeBrokerSymbolName(symbolSpec.symbol);
+  const hasSameSymbolPos = robotPositions.some(p => normalizeBrokerSymbolName(p.symbol) === normSym);
+  const hasSameSymbolPending = robotPending.some(o => normalizeBrokerSymbolName(o.symbol) === normSym);
+  if (hasSameSymbolPos || hasSameSymbolPending) {
     return {
       allowed: false,
-      reason: `Risk Gate: ${robot.displayName} already holds an open position on ${symbolSpec.symbol}.`,
+      reason: `Risk Gate: ${robot.displayName} already holds an active ${hasSameSymbolPos ? 'position' : 'pending order'} on ${symbolSpec.symbol}.`,
     };
   }
 

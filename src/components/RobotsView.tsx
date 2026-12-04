@@ -1,7 +1,7 @@
 import React from 'react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { LotSizeControl } from './LotSizeControl.tsx';
-import { Play, Square, Sliders, ShieldAlert, ShieldCheck, FlaskConical } from 'lucide-react';
+import { Play, Square, Sliders, ShieldAlert, ShieldCheck, FlaskConical, Flame } from 'lucide-react';
 
 export const RobotsView: React.FC = () => {
   const {
@@ -13,6 +13,7 @@ export const RobotsView: React.FC = () => {
     openRobotSettings,
     openRobotBacktest,
     updateRobotLotSize,
+    updateRobotSensitivity,
     selectedRobot,
     setSelectedRobotId,
     setIsSymbolModalOpen,
@@ -122,7 +123,7 @@ export const RobotsView: React.FC = () => {
                 </div>
 
                 {/* Interactive Adjustable Lot Size Control directly on Robot Card */}
-                <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-zinc-900/70 border border-[#E2E8F0] dark:border-white/10 mb-3.5">
+                <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-zinc-900/70 border border-[#E2E8F0] dark:border-white/10 mb-3">
                   <LotSizeControl
                     compact
                     value={robot.settings.fixedLot}
@@ -133,6 +134,41 @@ export const RobotsView: React.FC = () => {
                       void updateRobotLotSize(robot.id, nextLot, true);
                     }}
                   />
+                </div>
+
+                {/* Signal Sensitivity / Scalping Mode Toggle */}
+                <div
+                  onClick={e => e.stopPropagation()}
+                  className="p-2.5 rounded-xl bg-slate-50/90 dark:bg-zinc-900/70 border border-[#E2E8F0] dark:border-white/10 mb-3.5 flex items-center justify-between gap-2"
+                >
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-zinc-400 flex items-center gap-1">
+                    <Flame className="w-3.5 h-3.5 text-amber-500" />
+                    Sensitivity
+                  </span>
+                  <div className="inline-flex rounded-lg p-0.5 bg-slate-200/70 dark:bg-black/50 border border-[#E2E8F0] dark:border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => void updateRobotSensitivity(robot.id, 'normal')}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase transition-colors ${
+                        (robot.settings.signalSensitivity || 'normal') === 'normal'
+                          ? 'bg-white dark:bg-zinc-800 text-[#0F172A] dark:text-white shadow-sm'
+                          : 'text-slate-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      Normal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void updateRobotSensitivity(robot.id, 'aggressive')}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase transition-colors ${
+                        robot.settings.signalSensitivity === 'aggressive'
+                          ? 'bg-amber-500 text-black shadow-sm'
+                          : 'text-slate-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      Aggressive
+                    </button>
+                  </div>
                 </div>
 
                 {/* Configured Strategy Parameters & Performance */}

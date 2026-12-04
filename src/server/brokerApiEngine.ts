@@ -1374,32 +1374,94 @@ export interface PlaceOrderInput {
   stopLoss?: number;
   takeProfit?: number;
   comment?: string;
+  digits?: number;
+  pointSize?: number;
+  minLot?: number;
+  maxLot?: number;
+  lotStep?: number;
+}
+
+export function roundToTickSize(value: number, digits = 2, pointSize?: number): number {
+  const num = parseFloat(String(value));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const safeDigits = Math.min(8, Math.max(0, Math.round(digits)));
+  if (pointSize && Number.isFinite(pointSize) && pointSize > 0) {
+    const snapped = Math.round(num / pointSize) * pointSize;
+    return parseFloat(snapped.toFixed(safeDigits));
+  }
+  return parseFloat(num.toFixed(safeDigits));
+}
+
+export function formatOrderVolume(
+  rawVolume: number,
+  minLot = 0.01,
+  maxLot = 100,
+  lotStep = 0.01
+): number {
+  const parsed = parseFloat(String(rawVolume));
+  const safeMin = parseFloat(String(minLot)) || 0.01;
+  const safeMax = parseFloat(String(maxLot)) || 100;
+  const safeStep = parseFloat(String(lotStep)) || 0.01;
+  if (!Number.isFinite(parsed) || parsed < safeMin) {
+    return parseFloat(safeMin.toFixed(3));
+  }
+  const bounded = Math.min(safeMax, Math.max(safeMin, parsed));
+  const stepped = Math.round(bounded / safeStep) * safeStep;
+  const stepDecimals = safeStep < 0.01 ? 3 : safeStep < 0.1 ? 2 : 1;
+  return parseFloat(Math.max(safeMin, stepped).toFixed(stepDecimals));
+}
+
+export interface PlaceOrderResult {
+  ok: boolean;
+  status?: number;
+  errorCode?: string;
+  orderId?: string;
+  ticket?: number;
+  filledPrice?: number;
+  requestUrl?: string;
+  requestPayload?: Record<string, unknown>;
+  raw?: any;
+  rawText?: string;
+  error?: string;
 }
 
 /**
- * Places a live market or pending order via official TickerAll POST /v1/accounts/{accountId}/orders
- * with a mandatory Idempotency-Key header.
+ * Places a live market, limit, or stop order via official TickerAll POST /v1/accounts/{accountId}/orders
+ * with a mandatory Idempotency-Key header and strict float/tick-size/lot-step normalization.
  */
 export async function placeOrderViaProvider(
   config: BrokerApiConfig,
   apiKey: string,
   account: MT5Account,
   order: PlaceOrderInput
-): Promise<{
-  ok: boolean;
-  status?: number;
-  errorCode?: string;
-  orderId?: string;
-  ticket?: number;
-  raw?: any;
-  error?: string;
-}> {
+): Promise<PlaceOrderResult> {
   if (!apiKey || !account.externalAccountId) {
-    return { ok: false, status: 400, errorCode: 'MISSING_API_KEY', error: 'Missing TICKERALL_API_KEY or TickerAll accountId.' };
+    return {
+      ok: false,
+      status: 400,
+      errorCode: 'MISSING_API_KEY',
+      error: 'Missing TICKERALL_API_KEY or TickerAll accountId.',
+    };
   }
-  if (!Number.isFinite(order.volume) || order.volume < 0.01) {
-    return { ok: false, status: 400, errorCode: 'INVALID_VOLUME', error: 'Order volume must be at least 0.01 lots.' };
+
+  const normalizedVolume = formatOrderVolume(
+    order.volume,
+    order.minLot ?? 0.01,
+    order.maxLot ?? 100,
+    order.lotStep ?? 0.01
+  );
+
+  if (!Number.isFinite(normalizedVolume) || normalizedVolume < (order.minLot ?? 0.01)) {
+    return {
+      ok: false,
+      status: 400,
+      errorCode: 'INVALID_VOLUME',
+      error: `Order volume must be at least ${order.minLot ?? 0.01} lots.`,
+    };
   }
+
+  const digits = order.digits ?? 2;
+  const pointSize = order.pointSize;
 
   const orderUrl = buildEndpointUrl(config.baseUrl, config.ordersEndpoint, {
     accountId: account.externalAccountId,
@@ -1407,18 +1469,31 @@ export async function placeOrderViaProvider(
 
   const payload: Record<string, unknown> = {
     type: order.type,
-    symbol: order.symbol,
-    side: order.side,
-    volume: Number(order.volume.toFixed(2)),
+    symbol: String(order.symbol).trim(),
+    side: order.side === 'SELL' ? 'SELL' : 'BUY',
+    volume: parseFloat(String(normalizedVolume)),
   };
-  if (order.type !== 'market' && order.price !== undefined && Number.isFinite(order.price)) {
-    payload.price = order.price;
+
+  if (order.type !== 'market') {
+    const roundedPrice = order.price !== undefined ? roundToTickSize(order.price, digits, pointSize) : 0;
+    if (!Number.isFinite(roundedPrice) || roundedPrice <= 0) {
+      return {
+        ok: false,
+        status: 400,
+        errorCode: 'INVALID_PRICE',
+        requestUrl: orderUrl,
+        requestPayload: payload,
+        error: `Pending ${order.type} order requires a valid trigger price (> 0).`,
+      };
+    }
+    payload.price = roundedPrice;
   }
+
   if (order.stopLoss !== undefined && Number.isFinite(order.stopLoss) && order.stopLoss > 0) {
-    payload.stopLoss = order.stopLoss;
+    payload.stopLoss = roundToTickSize(order.stopLoss, digits, pointSize);
   }
   if (order.takeProfit !== undefined && Number.isFinite(order.takeProfit) && order.takeProfit > 0) {
-    payload.takeProfit = order.takeProfit;
+    payload.takeProfit = roundToTickSize(order.takeProfit, digits, pointSize);
   }
 
   try {
@@ -1431,18 +1506,37 @@ export async function placeOrderViaProvider(
 
     if (!res.ok) {
       const err = parseTickerAllError(res.status, res.data, res.rawText);
-      return { ok: false, status: res.status, errorCode: err.code, error: err.formatted };
+      return {
+        ok: false,
+        status: res.status,
+        errorCode: err.code,
+        requestUrl: orderUrl,
+        requestPayload: payload,
+        raw: res.data,
+        rawText: res.rawText ? res.rawText.slice(0, 600) : undefined,
+        error: err.formatted,
+      };
     }
 
     const data = res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data;
-    const orderId = String(data?.orderId ?? data?.positionId ?? data?.ticket ?? data?.id ?? '').trim();
-    const numericTicket = Number(data?.ticket ?? data?.positionId ?? orderId.replace(/\D/g, ''));
+    const orderId = String(
+      data?.orderId ?? data?.order?.id ?? data?.positionId ?? data?.ticket ?? data?.id ?? ''
+    ).trim();
+    const numericTicket = Number(
+      data?.ticket ?? data?.order?.ticket ?? data?.positionId ?? orderId.replace(/\D/g, '')
+    );
+    const filledPrice = toFiniteNumber(
+      data?.price ?? data?.openPrice ?? data?.executionPrice ?? data?.fillPrice ?? payload.price
+    );
 
     return {
       ok: true,
       status: res.status,
       orderId: orderId || undefined,
       ticket: Number.isFinite(numericTicket) && numericTicket > 0 ? Math.trunc(numericTicket) : undefined,
+      filledPrice: filledPrice ?? undefined,
+      requestUrl: orderUrl,
+      requestPayload: payload,
       raw: data,
     };
   } catch (err: any) {
@@ -1450,8 +1544,136 @@ export async function placeOrderViaProvider(
       ok: false,
       status: 502,
       errorCode: 'NETWORK_ERROR',
+      requestUrl: orderUrl,
+      requestPayload: payload,
       error: err?.message || 'Failed to submit order to TickerAll.',
     };
   }
 }
+
+/**
+ * Fetches resting pending orders (limit / stop) from TickerAll GET /v1/accounts/{accountId}/orders.
+ */
+export async function fetchPendingOrdersFromProvider(
+  config: BrokerApiConfig,
+  apiKey: string,
+  account: MT5Account
+): Promise<{ ok: boolean; status?: number; orders: import('../types/index.ts').PendingOrder[]; error?: string }> {
+  if (!apiKey || !account.externalAccountId) {
+    return { ok: false, status: 400, orders: [], error: 'Missing API key or accountId.' };
+  }
+  const url = buildEndpointUrl(config.baseUrl, config.ordersEndpoint, {
+    accountId: account.externalAccountId,
+  });
+
+  try {
+    const res = await tickerAllFetch(url, apiKey, { method: 'GET', timeoutMs: 12000 });
+    if (!res.ok) {
+      const err = parseTickerAllError(res.status, res.data, res.rawText);
+      return { ok: false, status: res.status, orders: [], error: err.formatted };
+    }
+    const rawList = extractArrayFromPayload(res.data, ['orders', 'pendingOrders', 'items']);
+    const orders: import('../types/index.ts').PendingOrder[] = [];
+
+    for (let idx = 0; idx < rawList.length; idx++) {
+      const item = rawList[idx];
+      if (!item || typeof item !== 'object') continue;
+
+      const statusStr = String(item.status ?? 'pending').toLowerCase();
+      const rawType = String(item.type ?? item.orderType ?? '').toLowerCase();
+      // Keep pending/open limit & stop orders
+      if (statusStr && !['pending', 'open', 'active', 'placed', 'working', 'new'].includes(statusStr)) {
+        continue;
+      }
+      if (rawType === 'market' && statusStr !== 'pending') continue;
+
+      const sideStr = String(item.side ?? item.direction ?? (rawType.includes('sell') ? 'SELL' : 'BUY')).toUpperCase();
+      const isSell = sideStr === 'SELL' || rawType.includes('sell');
+      const isStop = rawType.includes('stop');
+      const mappedType: import('../types/index.ts').PendingOrder['type'] = isStop
+        ? isSell
+          ? 'SELL_STOP'
+          : 'BUY_STOP'
+        : isSell
+          ? 'SELL_LIMIT'
+          : 'BUY_LIMIT';
+
+      const extId = String(item.ticket ?? item.orderId ?? item.id ?? '').trim();
+      const ticketNum = Number(extId.replace(/\D/g, '')) || 800000 + idx;
+      const symbol = String(item.symbol ?? '').trim();
+      if (!symbol) continue;
+
+      const lots = toFiniteNumber(item.volume ?? item.lots ?? item.size) ?? 0.01;
+      const price = toFiniteNumber(item.price ?? item.openPrice ?? item.triggerPrice) ?? 0;
+      const sl = toFiniteNumber(item.stopLoss ?? item.sl) ?? 0;
+      const tp = toFiniteNumber(item.takeProfit ?? item.tp) ?? 0;
+      const comment = String(item.comment ?? '').trim();
+      const robotId: import('../types/index.ts').PendingOrder['robotId'] =
+        comment.includes('STRADDLE')
+          ? 'straddle_ai'
+          : comment.includes('EMA')
+            ? 'ema_ai'
+            : comment.includes('CRT')
+              ? 'crt_ai'
+              : 'MANUAL';
+
+      orders.push({
+        ticket: ticketNum,
+        externalOrderId: extId || String(ticketNum),
+        accountId: account.id,
+        accountType: account.accountType,
+        symbol,
+        type: mappedType,
+        lots,
+        price,
+        sl,
+        tp,
+        expiration: String(item.expiration ?? 'GTC'),
+        status: statusStr || 'pending',
+        createdAt: String(item.createdAt ?? item.openTime ?? new Date().toISOString()),
+        comment,
+        robotId,
+        magicNumber: 1001,
+      });
+    }
+
+    return { ok: true, status: res.status, orders };
+  } catch (err: any) {
+    return { ok: false, status: 502, orders: [], error: err?.message || 'Failed to fetch pending orders.' };
+  }
+}
+
+/**
+ * Cancels a pending order via TickerAll DELETE /v1/accounts/{accountId}/orders/{ticket}.
+ */
+export async function cancelPendingOrderViaProvider(
+  config: BrokerApiConfig,
+  apiKey: string,
+  account: MT5Account,
+  orderTicketOrId: string | number
+): Promise<{ ok: boolean; status?: number; raw?: any; error?: string; errorCode?: string }> {
+  if (!apiKey || !account.externalAccountId) {
+    return { ok: false, status: 400, errorCode: 'MISSING_API_KEY', error: 'Missing API key or accountId.' };
+  }
+  const url = buildEndpointUrl(config.baseUrl, '/v1/accounts/{accountId}/orders/{orderId}', {
+    accountId: account.externalAccountId,
+    orderId: String(orderTicketOrId),
+  });
+
+  try {
+    const res = await tickerAllFetch(url, apiKey, {
+      method: 'DELETE',
+      timeoutMs: 15000,
+      extraHeaders: { 'Idempotency-Key': crypto.randomUUID() },
+    });
+    if (!res.ok) {
+      const err = parseTickerAllError(res.status, res.data, res.rawText);
+      return { ok: false, status: res.status, errorCode: err.code, raw: res.data, error: err.formatted };
+    }
+    return { ok: true, status: res.status, raw: res.data };
+  } catch (err: any) {
+    return { ok: false, status: 502, errorCode: 'NETWORK_ERROR', error: err?.message || 'Failed to cancel pending order.' };
+  }
+}
+
 

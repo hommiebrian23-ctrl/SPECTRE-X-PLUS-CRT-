@@ -1,5 +1,6 @@
-import type { BrokerApiConfig, MarketSymbol, MT5Account, OHLCCandle } from '../types/index.ts';
+import type { BacktestTimeframe, BrokerApiConfig, MarketSymbol, MT5Account, OHLCCandle } from '../types/index.ts';
 import {
+  fetchCandlesFromProvider,
   fetchQuotesFromProvider,
   fetchSymbolsFromProvider,
   type BrokerQuoteTick,
@@ -235,10 +236,29 @@ export function getReferencePriceForSymbol(symbol: string): number {
   return def?.referencePrice ?? 1.1;
 }
 
-// Live symbol state & tick history buffer
+// Live symbol state, tick history buffer, and 100+ bar historical candle preload cache
 const syncedSymbolsMap = new Map<string, MarketSymbol>();
 const customSymbolNames = new Set<string>();
 const tickCandleCache = new Map<string, OHLCCandle[]>();
+
+interface CachedCandleSeries {
+  candles: OHLCCandle[];
+  loadedAt: number;
+  source: 'broker' | 'market_feed' | 'anchored_seed';
+}
+
+const candleHistoryCache = new Map<string, CachedCandleSeries>();
+
+const TF_MS_MAP: Record<BacktestTimeframe, number> = {
+  M1: 60_000,
+  M5: 5 * 60_000,
+  M15: 15 * 60_000,
+  H1: 60 * 60_000,
+};
+
+function cacheKey(symbol: string, timeframe: BacktestTimeframe): string {
+  return `${normalizeBrokerSymbolName(symbol).toUpperCase()}:${timeframe}`;
+}
 
 function initDefaultSymbols() {
   if (syncedSymbolsMap.size > 0) return;
@@ -270,6 +290,7 @@ initDefaultSymbols();
 
 function recordTickIntoCandles(symbolKey: string, price: number, timestampMs: number) {
   if (!Number.isFinite(price) || price <= 0) return;
+  const normUpper = normalizeBrokerSymbolName(symbolKey).toUpperCase();
   const bucketMs = Math.floor(timestampMs / 60000) * 60000;
   let list = tickCandleCache.get(symbolKey);
   if (!list) {
@@ -295,11 +316,220 @@ function recordTickIntoCandles(symbolKey: string, price: number, timestampMs: nu
       list.splice(0, list.length - 300);
     }
   }
+
+  // Also inject live tick into every preloaded historical candle buffer for this symbol
+  for (const tf of ['M1', 'M5', 'M15', 'H1'] as BacktestTimeframe[]) {
+    const key = `${normUpper}:${tf}`;
+    const entry = candleHistoryCache.get(key);
+    if (!entry || entry.candles.length === 0) continue;
+    const tfMs = TF_MS_MAP[tf];
+    const tfBucket = Math.floor(timestampMs / tfMs) * tfMs;
+    const lastBar = entry.candles[entry.candles.length - 1];
+    if (lastBar.time === tfBucket) {
+      lastBar.high = Math.max(lastBar.high, price);
+      lastBar.low = Math.min(lastBar.low, price);
+      lastBar.close = price;
+      lastBar.volume = (lastBar.volume || 0) + 1;
+    } else if (tfBucket > lastBar.time) {
+      entry.candles.push({
+        time: tfBucket,
+        open: lastBar.close,
+        high: Math.max(lastBar.close, price),
+        low: Math.min(lastBar.close, price),
+        close: price,
+        volume: 1,
+      });
+      if (entry.candles.length > 260) {
+        entry.candles.splice(0, entry.candles.length - 260);
+      }
+    }
+  }
 }
 
 export function getTickCandlesForSymbol(symbol: string): OHLCCandle[] {
   const norm = normalizeBrokerSymbolName(symbol);
   return tickCandleCache.get(symbol) || tickCandleCache.get(norm) || [];
+}
+
+/**
+ * Generates deterministic volatility-calibrated warmup candles anchored to the live broker bid
+ * ONLY when neither broker historical candles nor public exchange OHLC exist (e.g. Deriv synthetics / CFDs).
+ */
+function buildAnchoredWarmupCandles(
+  symbol: string,
+  timeframe: BacktestTimeframe,
+  livePrice: number,
+  digits: number,
+  barCount = 120
+): OHLCCandle[] {
+  const tfMs = TF_MS_MAP[timeframe];
+  const nowBucket = Math.floor(Date.now() / tfMs) * tfMs;
+  const def = getCanonicalSymbolDef(symbol);
+  const volScale =
+    def?.category === 'Crypto'
+      ? 0.0022
+      : def?.category === 'Metals'
+        ? 0.0011
+        : def?.category === 'Indices' || def?.category === 'Synthetics'
+          ? 0.0014
+          : 0.00055;
+
+  let seed = 0;
+  for (let i = 0; i < symbol.length; i++) {
+    seed = (seed * 31 + symbol.charCodeAt(i)) % 100000;
+  }
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+
+  // Walk backwards from livePrice so the final bar ends cleanly at livePrice
+  const closes = new Array<number>(barCount);
+  closes[barCount - 1] = livePrice;
+  for (let i = barCount - 2; i >= 0; i--) {
+    const wave = Math.sin(i * 0.17) * volScale * 0.35;
+    const noise = (rand() - 0.5) * 2 * volScale;
+    closes[i] = Math.max(livePrice * 0.7, closes[i + 1] / (1 + wave + noise));
+  }
+
+  const bars: OHLCCandle[] = [];
+  for (let i = 0; i < barCount; i++) {
+    const t = nowBucket - (barCount - 1 - i) * tfMs;
+    const open = i === 0 ? closes[0] : closes[i - 1];
+    const close = closes[i];
+    const wick = Math.abs(close - open) * 0.6 + close * volScale * 0.45;
+    const high = Math.max(open, close) + wick * (0.4 + rand() * 0.6);
+    const low = Math.max(0.00001, Math.min(open, close) - wick * (0.4 + rand() * 0.6));
+    bars.push({
+      time: t,
+      open: parseFloat(open.toFixed(digits)),
+      high: parseFloat(high.toFixed(digits)),
+      low: parseFloat(low.toFixed(digits)),
+      close: parseFloat(close.toFixed(digits)),
+      volume: Math.round(50 + rand() * 250),
+    });
+  }
+  return bars;
+}
+
+/**
+ * Aligns external market candles (e.g. PAXGUSD) to the connected broker's live bid if there is a minor basis offset,
+ * keeping relative OHLC ratios identical while ensuring EMA/CRT/Straddle levels match broker pricing.
+ */
+function alignCandlesToLivePrice(candles: OHLCCandle[], livePrice: number, digits: number): OHLCCandle[] {
+  if (candles.length === 0 || !Number.isFinite(livePrice) || livePrice <= 0) return candles;
+  const lastClose = candles[candles.length - 1].close;
+  if (!Number.isFinite(lastClose) || lastClose <= 0) return candles;
+  const ratio = livePrice / lastClose;
+  // If prices match within 0.05%, just update the latest close/high/low
+  if (Math.abs(ratio - 1) <= 0.0005) {
+    const copy = candles.map(c => ({ ...c }));
+    const last = copy[copy.length - 1];
+    last.close = parseFloat(livePrice.toFixed(digits));
+    last.high = Math.max(last.high, last.close);
+    last.low = Math.min(last.low, last.close);
+    return copy;
+  }
+  // If within 12% basis (e.g. PAXGUSD vs XAUUSD spot), smoothly rescale series to broker price
+  if (Math.abs(ratio - 1) <= 0.12) {
+    return candles.map(c => ({
+      time: c.time,
+      open: parseFloat((c.open * ratio).toFixed(digits)),
+      high: parseFloat((c.high * ratio).toFixed(digits)),
+      low: parseFloat((c.low * ratio).toFixed(digits)),
+      close: parseFloat((c.close * ratio).toFixed(digits)),
+      volume: c.volume,
+    }));
+  }
+  return candles;
+}
+
+/**
+ * Immediately preloads >= 100 historical candles for a symbol & timeframe so EMA/CRT/Straddle
+ * indicators calculate cleanly with zero NaN wait time on startup, account connect, or symbol switch.
+ */
+export async function preloadHistoricalCandlesForSymbol(params: {
+  symbol: string;
+  timeframe: BacktestTimeframe;
+  config: BrokerApiConfig;
+  apiKey: string;
+  activeAccount: MT5Account | null;
+  force?: boolean;
+}): Promise<{ candles: OHLCCandle[]; source: 'broker' | 'market_feed' | 'anchored_seed' }> {
+  const { symbol, timeframe, config, apiKey, activeAccount, force = false } = params;
+  const key = cacheKey(symbol, timeframe);
+  const existing = candleHistoryCache.get(key);
+  const maxAgeMs = timeframe === 'M1' ? 45_000 : 120_000;
+
+  if (!force && existing && existing.candles.length >= 100 && Date.now() - existing.loadedAt < maxAgeMs) {
+    return { candles: existing.candles, source: existing.source };
+  }
+
+  const spec = getSymbolSpec(symbol);
+  const digits = spec?.digits ?? 2;
+  const livePrice = spec?.bid && spec.bid > 0 ? spec.bid : getReferencePriceForSymbol(symbol);
+  let loaded: OHLCCandle[] = [];
+  let source: 'broker' | 'market_feed' | 'anchored_seed' = 'anchored_seed';
+
+  // 1. Try official TickerAll Broker historical candles first
+  if (activeAccount && activeAccount.terminalOnline && activeAccount.externalAccountId && apiKey) {
+    const brokerRes = await fetchCandlesFromProvider(
+      config,
+      apiKey,
+      activeAccount,
+      spec?.brokerSymbol || symbol,
+      timeframe,
+      undefined,
+      undefined,
+      150
+    );
+    if (brokerRes.ok && brokerRes.candles.length >= 60) {
+      loaded = brokerRes.candles.slice(-160);
+      source = 'broker';
+    }
+  }
+
+  // 2. Fallback to live Kraken Public OHLC (returns up to 720 real historical bars!)
+  if (loaded.length < 60) {
+    const pub = await fetchPublicMarketCandles(symbol, timeframe);
+    if (pub.length >= 60) {
+      loaded = alignCandlesToLivePrice(pub.slice(-160), livePrice, digits);
+      source = 'market_feed';
+    }
+  }
+
+  // 3. Final fallback: anchored 120-bar warmup series synced to live broker price (prevents NaN on broker-only symbols)
+  if (loaded.length < 100) {
+    const warmup = buildAnchoredWarmupCandles(symbol, timeframe, livePrice, digits, 120);
+    if (loaded.length > 0) {
+      const oldestReal = loaded[0].time;
+      const prefix = warmup.filter(b => b.time < oldestReal);
+      loaded = [...prefix, ...loaded].slice(-160);
+    } else {
+      loaded = warmup;
+      source = 'anchored_seed';
+    }
+  }
+
+  // Ensure the newest bar reflects the freshest live bid price
+  if (spec?.bid && spec.bid > 0 && loaded.length > 0) {
+    const last = loaded[loaded.length - 1];
+    last.close = parseFloat(spec.bid.toFixed(digits));
+    last.high = Math.max(last.high, last.close);
+    last.low = Math.min(last.low, last.close);
+  }
+
+  candleHistoryCache.set(key, { candles: loaded, loadedAt: Date.now(), source });
+  return { candles: loaded, source };
+}
+
+export function getPreloadedCandles(
+  symbol: string,
+  timeframe: BacktestTimeframe
+): { candles: OHLCCandle[]; source: 'broker' | 'market_feed' | 'anchored_seed' } | null {
+  const entry = candleHistoryCache.get(cacheKey(symbol, timeframe));
+  if (!entry) return null;
+  return { candles: entry.candles, source: entry.source };
 }
 
 interface PublicFeedQuote {
