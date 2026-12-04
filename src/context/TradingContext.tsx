@@ -1,16 +1,17 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import type { 
-  UserProfile, 
-  MT5Account, 
-  TradingRobot, 
-  Position, 
-  TradeRecord, 
-  RiskManagementSettings, 
+import type {
+  UserProfile,
+  MT5Account,
+  TradingRobot,
+  Position,
+  TradeRecord,
+  RiskManagementSettings,
   RobotLogEntry,
   AccentTheme,
   ThemeSettings,
   RobotId,
-  MarketSymbol
+  MarketSymbol,
+  PublicAppConfig,
 } from '../types/index.ts';
 
 export const THEME_CONFIGS: Record<AccentTheme, { hex: string; rgb: string; glow: string; name: string }> = {
@@ -19,10 +20,9 @@ export const THEME_CONFIGS: Record<AccentTheme, { hex: string; rgb: string; glow
   cyan: { hex: '#00F0FF', rgb: '0, 240, 255', glow: 'rgba(0, 240, 255, 0.45)', name: 'CYBER CYAN' },
   purple: { hex: '#A855F7', rgb: '168, 85, 247', glow: 'rgba(168, 85, 247, 0.45)', name: 'NEON PURPLE' },
   green: { hex: '#10B981', rgb: '16, 185, 129', glow: 'rgba(16, 185, 129, 0.45)', name: 'MATRIX GREEN' },
-  gold: { hex: '#F59E0B', rgb: '245, 158, 11', glow: 'rgba(245, 158, 11, 0.45)', name: 'IMPERIAL GOLD' }
+  gold: { hex: '#F59E0B', rgb: '245, 158, 11', glow: 'rgba(245, 158, 11, 0.45)', name: 'IMPERIAL GOLD' },
 };
 
-// Symbol catalog templates (no fake live quotes; real bid/ask/spread come strictly from connected MT5 terminal)
 export const DEFAULT_SYMBOL_TEMPLATES: MarketSymbol[] = [
   { symbol: 'XAUUSD', displayName: 'Gold / US Dollar', category: 'Metals', digits: 2, pointSize: 0.01, minLot: 0.01, maxLot: 100, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: true },
   { symbol: 'BTCUSD', displayName: 'Bitcoin / US Dollar', category: 'Crypto', digits: 2, pointSize: 0.01, minLot: 0.01, maxLot: 50, lotStep: 0.01, bid: null, ask: null, spread: null, enabled: true },
@@ -35,11 +35,32 @@ export const DEFAULT_SYMBOL_TEMPLATES: MarketSymbol[] = [
   { symbol: 'Volatility 75 Index', displayName: 'Deriv Vol 75 (Synthetics)', category: 'Synthetics', digits: 2, pointSize: 0.01, minLot: 0.001, maxLot: 20, lotStep: 0.001, bid: null, ask: null, spread: null, enabled: true },
 ];
 
-export type ActiveNavTab = 'home' | 'robots' | 'metatrader' | 'reports' | 'settings';
+export type ActiveNavTab = 'home' | 'robots' | 'metatrader' | 'reports' | 'settings' | 'admin';
+
+const DEFAULT_PUBLIC_CONFIG: PublicAppConfig = {
+  provider: 'tickerall',
+  providerLabel: 'TickerAll Cloud API',
+  dashboardUrl: 'https://tickerall.com/dashboard/accounts',
+  hasApiKey: false,
+  demoOnlyTesting: true,
+  lastSyncStatus: 'idle',
+  mobileRelease: {
+    apkDownloadUrl: '',
+    githubRepoUrl: '',
+    apkVersion: '1.0.0',
+    apkPopupEnabled: true,
+    releaseNotes: 'Direct Android APK install with TickerAll / MetaApi cloud broker engine — zero PC bridge required.',
+  },
+};
 
 interface TradingContextType {
   activeTab: ActiveNavTab;
   setActiveTab: (tab: ActiveNavTab) => void;
+
+  publicConfig: PublicAppConfig;
+  refreshPublicConfig: () => Promise<void>;
+  adminToken: string | null;
+  setAdminToken: (token: string | null) => void;
 
   themeSettings: ThemeSettings;
   setAccentTheme: (theme: AccentTheme) => void;
@@ -52,7 +73,8 @@ interface TradingContextType {
   accounts: MT5Account[];
   activeAccount: MT5Account | null;
   setActiveAccount: (account: MT5Account) => void;
-  addAccount: (data: Partial<MT5Account> & { password?: string }) => Promise<boolean>;
+  addAccount: (data: Partial<MT5Account> & { password?: string; externalAccountId?: string }) => Promise<boolean>;
+  syncProviderAccounts: () => Promise<{ success: boolean; message: string }>;
   deleteAccount: (id: string) => Promise<boolean>;
   testAccountConnection: (id: string) => Promise<{ success: boolean; pingMs: number; message: string }>;
   connectAccount: (id: string) => Promise<void>;
@@ -94,19 +116,18 @@ interface TradingContextType {
   openRobotSettings: (id: RobotId) => void;
   isAddAccountModalOpen: boolean;
   setIsAddAccountModalOpen: (open: boolean) => void;
-  isEASetupModalOpen: boolean;
-  setIsEASetupModalOpen: (open: boolean) => void;
   isChartScannerModalOpen: boolean;
   setIsChartScannerModalOpen: (open: boolean) => void;
   isLiveWarningModalOpen: boolean;
   setIsLiveWarningModalOpen: (open: boolean) => void;
   isDeleteRobotModalOpen: boolean;
   setIsDeleteRobotModalOpen: (open: boolean) => void;
+  isApkPopupOpen: boolean;
+  setIsApkPopupOpen: (open: boolean) => void;
   positionToModify: Position | null;
   setPositionToModify: (pos: Position | null) => void;
 
   refreshAllData: () => Promise<void>;
-  downloadEAScript: () => void;
   toastMessage: string | null;
   showToast: (msg: string) => void;
 }
@@ -117,7 +138,11 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [activeTab, setActiveTab] = useState<ActiveNavTab>('home');
   const [accentTheme, setAccentThemeState] = useState<AccentTheme>('red');
   const [themeBrightness, setThemeBrightnessState] = useState<number>(1.0);
-  
+
+  const [publicConfig, setPublicConfig] = useState<PublicAppConfig>(DEFAULT_PUBLIC_CONFIG);
+  // Admin session token lives strictly in React memory (never persisted to localStorage/sessionStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+
   const [user, setUser] = useState<UserProfile | null>(null);
   const [accounts, setAccounts] = useState<MT5Account[]>([]);
   const [activeAccount, setActiveAccount] = useState<MT5Account | null>(null);
@@ -155,10 +180,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [isRobotSettingsModalOpen, setIsRobotSettingsModalOpen] = useState(false);
   const [editingRobotId, setEditingRobotId] = useState<RobotId | null>(null);
   const [isAddAccountModalOpen, setIsAddAccountModalOpen] = useState(false);
-  const [isEASetupModalOpen, setIsEASetupModalOpen] = useState(false);
   const [isChartScannerModalOpen, setIsChartScannerModalOpen] = useState(false);
   const [isLiveWarningModalOpen, setIsLiveWarningModalOpen] = useState(false);
   const [isDeleteRobotModalOpen, setIsDeleteRobotModalOpen] = useState(false);
+  const [isApkPopupOpen, setIsApkPopupOpen] = useState(false);
   const [positionToModify, setPositionToModify] = useState<Position | null>(null);
 
   const themeSettings: ThemeSettings = {
@@ -181,7 +206,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage(null);
-    }, 3500);
+    }, 3800);
   };
 
   const safeFetchJson = async (url: string) => {
@@ -228,9 +253,17 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     });
   };
 
+  const refreshPublicConfig = async () => {
+    const cfgRes = await safeFetchJson('/api/public/app-config');
+    if (cfgRes?.success && cfgRes.config) {
+      setPublicConfig(cfgRes.config);
+    }
+  };
+
   const refreshAllData = async () => {
     try {
-      const [uRes, aRes, rRes, pRes, repRes, lRes, rkRes, symRes] = await Promise.all([
+      const [cfgRes, uRes, aRes, rRes, pRes, repRes, lRes, rkRes, symRes] = await Promise.all([
+        safeFetchJson('/api/public/app-config'),
         safeFetchJson('/api/auth/me'),
         safeFetchJson('/api/mt5/accounts'),
         safeFetchJson('/api/mt5/robots'),
@@ -241,6 +274,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         safeFetchJson('/api/mt5/symbols'),
       ]);
 
+      if (cfgRes?.success && cfgRes.config) setPublicConfig(cfgRes.config);
       const mode = uRes?.success ? uRes.user.activeTradingMode : undefined;
       if (uRes?.success) setUser(uRes.user);
       if (aRes?.success) {
@@ -265,7 +299,8 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     refreshAllData();
     const interval = setInterval(async () => {
       try {
-        const [pRes, aRes, rRes, lRes, symRes, repRes, rkRes] = await Promise.all([
+        const [cfgRes, pRes, aRes, rRes, lRes, symRes, repRes, rkRes] = await Promise.all([
+          safeFetchJson('/api/public/app-config'),
           safeFetchJson('/api/mt5/positions'),
           safeFetchJson('/api/mt5/accounts'),
           safeFetchJson('/api/mt5/robots'),
@@ -274,6 +309,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
           safeFetchJson('/api/mt5/reports'),
           safeFetchJson('/api/mt5/risk'),
         ]);
+        if (cfgRes?.success && cfgRes.config) setPublicConfig(cfgRes.config);
         if (pRes?.success) setPositions(pRes.positions);
         if (aRes?.success) {
           setAccounts(aRes.accounts);
@@ -288,9 +324,9 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         if (repRes?.success) setTradeHistory(repRes.history);
         if (rkRes?.success) setRiskSettingsState(rkRes.riskSettings);
       } catch {
-        // Silent catch for background heartbeat
+        // Silent catch for background poll
       }
-    }, 3000);
+    }, 4000);
 
     return () => clearInterval(interval);
   }, []);
@@ -332,7 +368,24 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     showToast(`Switched terminal mode to ${mode}`);
   };
 
-  const addAccount = async (data: Partial<MT5Account> & { password?: string }): Promise<boolean> => {
+  const syncProviderAccounts = async (): Promise<{ success: boolean; message: string }> => {
+    try {
+      const res = await fetch('/api/mt5/accounts/sync-provider', { method: 'POST' });
+      const d = await res.json();
+      await refreshAllData();
+      const msg = d.message || (d.success ? 'Cloud accounts synced' : 'Cloud sync failed');
+      showToast(msg);
+      return { success: Boolean(d.success), message: msg };
+    } catch {
+      const msg = 'Failed to reach server for cloud API sync';
+      showToast(msg);
+      return { success: false, message: msg };
+    }
+  };
+
+  const addAccount = async (
+    data: Partial<MT5Account> & { password?: string; externalAccountId?: string }
+  ): Promise<boolean> => {
     try {
       const res = await fetch('/api/mt5/accounts', {
         method: 'POST',
@@ -340,16 +393,19 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         body: JSON.stringify(data),
       });
       const d = await res.json();
-      if (d.success) {
-        setAccounts(prev => [...prev, d.account]);
+      if (res.ok && d.success && d.account) {
+        setAccounts(prev => {
+          const filtered = prev.filter(a => a.id !== d.account.id);
+          return [...filtered, d.account];
+        });
         setActiveAccount(d.account);
-        showToast(`Registered ${data.broker} #${data.login}. Attach EA to stream live data.`);
+        showToast(`Verified & connected #${d.account.login} via ${publicConfig.providerLabel}`);
         return true;
       }
-      showToast(d.error || 'Failed to register account');
+      showToast(d.error || 'Failed to connect cloud broker account');
       return false;
     } catch {
-      showToast('Failed to add account');
+      showToast('Failed to connect cloud broker account');
       return false;
     }
   };
@@ -377,7 +433,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     try {
       const res = await fetch(`/api/mt5/accounts/${id}/test`, { method: 'POST' });
       const d = await res.json();
-      showToast(d.message || (d.success ? 'Terminal ONLINE' : 'Terminal OFFLINE'));
+      showToast(d.message || (d.success ? 'Cloud account ONLINE' : 'Cloud account OFFLINE'));
       refreshAllData();
       return d;
     } catch {
@@ -389,12 +445,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     try {
       const res = await fetch(`/api/mt5/accounts/${id}/connect`, { method: 'POST' });
       const d = await res.json();
-      if (d.success) {
-        showToast(d.account.terminalOnline ? 'MT5 Terminal connected' : 'Awaiting MT5 EA heartbeat for this login');
-        refreshAllData();
-      }
+      showToast(d.message || (d.success ? 'Cloud account synced' : 'Account offline'));
+      refreshAllData();
     } catch {
-      showToast('Error connecting terminal');
+      showToast('Error syncing cloud account');
     }
   };
 
@@ -403,11 +457,11 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       const res = await fetch(`/api/mt5/accounts/${id}/disconnect`, { method: 'POST' });
       const d = await res.json();
       if (d.success) {
-        showToast('MT5 Terminal disconnected');
+        showToast('Cloud account disconnected');
         refreshAllData();
       }
     } catch {
-      showToast('Error disconnecting terminal');
+      showToast('Error disconnecting account');
     }
   };
 
@@ -443,7 +497,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (d.code === 'LIVE_AUTH_REQUIRED') {
         setIsLiveWarningModalOpen(true);
       }
-      const errMsg = d.error || 'Connect and verify a Demo or Live MT5 broker account before starting.';
+      const errMsg = d.error || `Connect and verify a Demo or Live account via ${publicConfig.providerLabel} before starting.`;
       setStartError(errMsg);
       showToast(errMsg);
       return false;
@@ -465,7 +519,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       const d = await res.json();
       if (d.success) {
         setRobots(prev => prev.map(r => (r.id === id ? d.robot : r)));
-        showToast('Strategy parameters saved & synced with MT5 EA');
+        showToast(`Strategy parameters saved for ${publicConfig.providerLabel}`);
       }
     } catch {
       showToast('Failed to save settings');
@@ -504,10 +558,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
       const d = await res.json();
       if (d.success) {
-        showToast(`Close order #${ticket} queued for MT5 execution`);
+        showToast(`Position #${ticket} closed via ${publicConfig.providerLabel}`);
         refreshAllData();
       } else {
-        showToast(d.error || 'Unable to close trade without live MT5 connection');
+        showToast(d.error || 'Unable to close trade without live cloud API connection');
       }
     } catch {
       showToast('Error closing trade');
@@ -519,10 +573,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       const res = await fetch('/api/mt5/positions/close-all', { method: 'POST' });
       const d = await res.json();
       if (d.success) {
-        showToast(`Close All queued for ${d.terminalCount} online MT5 terminal(s)`);
+        showToast(`Closed ${d.closedCount ?? 0} position(s) via ${publicConfig.providerLabel}`);
         refreshAllData();
       } else {
-        showToast(d.error || 'No online MT5 terminal connected');
+        showToast(d.error || 'No online cloud account connected');
       }
     } catch {
       showToast('Error closing positions');
@@ -538,10 +592,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       });
       const d = await res.json();
       if (d.success) {
-        showToast(`SL/TP modification queued for MT5 ticket #${ticket}`);
+        showToast(`SL/TP updated for ticket #${ticket} via ${publicConfig.providerLabel}`);
         refreshAllData();
       } else {
-        showToast(d.error || 'No online MT5 terminal connected');
+        showToast(d.error || 'No online cloud account connected');
       }
     } catch {
       showToast('Failed to modify position');
@@ -587,25 +641,6 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     setIsRobotSettingsModalOpen(true);
   };
 
-  const downloadEAScript = async () => {
-    try {
-      const res = await fetch('/api/mt5/bridge/download-ea');
-      if (!res.ok) throw new Error('Download failed');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'Spectre_Bridge_EA.mq5';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast('Downloaded Spectre_Bridge_EA.mq5');
-    } catch {
-      showToast('Failed to download Spectre_Bridge_EA.mq5');
-    }
-  };
-
   const clearAlertCount = () => {
     setUnreadAlertCount(0);
   };
@@ -647,7 +682,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       maxDrawdownPercent: 0,
       todayProfit: 0,
       todayTrades: 0,
-    }
+    },
   };
 
   return (
@@ -655,6 +690,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
       value={{
         activeTab,
         setActiveTab,
+        publicConfig,
+        refreshPublicConfig,
+        adminToken,
+        setAdminToken,
         themeSettings,
         setAccentTheme,
         setThemeBrightness,
@@ -665,6 +704,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         activeAccount,
         setActiveAccount,
         addAccount,
+        syncProviderAccounts,
         deleteAccount,
         testAccountConnection,
         connectAccount,
@@ -700,18 +740,17 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         openRobotSettings,
         isAddAccountModalOpen,
         setIsAddAccountModalOpen,
-        isEASetupModalOpen,
-        setIsEASetupModalOpen,
         isChartScannerModalOpen,
         setIsChartScannerModalOpen,
         isLiveWarningModalOpen,
         setIsLiveWarningModalOpen,
         isDeleteRobotModalOpen,
         setIsDeleteRobotModalOpen,
+        isApkPopupOpen,
+        setIsApkPopupOpen,
         positionToModify,
         setPositionToModify,
         refreshAllData,
-        downloadEAScript,
         toastMessage,
         showToast,
       }}

@@ -89,7 +89,7 @@ export const ChartScannerModal: React.FC = () => {
 
   const handleDispatch = () => {
     if (!hasOnlineTerminal) {
-      showToast('No online MT5 Desktop EA detected. Connect your MT5 terminal first.');
+      showToast('No verified Cloud Broker account online. Sync or connect your account first.');
       return;
     }
     showToast(`Signal logged for ${symbol}. Automated execution follows active robot rules.`);

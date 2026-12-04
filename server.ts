@@ -1,27 +1,162 @@
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import http from 'http';
+import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
-import { generateMQL5SourceCode } from './src/services/mql5Code.ts';
-import type { 
-  UserProfile, 
-  MT5Account, 
-  TradingRobot, 
-  Position, 
-  TradeRecord, 
-  RiskManagementSettings, 
+import {
+  PROVIDER_PRESETS,
+  assertSafeOutboundHttpsUrl,
+  closePositionViaProvider,
+  connectBrokerAccountViaProvider,
+  fetchAccountsFromProvider,
+  fetchPositionsFromProvider,
+  modifyPositionViaProvider,
+  validateSafeExternalOrRelativeUrl,
+} from './src/server/brokerApiEngine.ts';
+import type {
+  BrokerApiConfig,
+  BrokerApiProvider,
+  MarketSymbol,
+  MobileReleaseConfig,
+  MT5Account,
+  Position,
+  PublicAppConfig,
+  RiskManagementSettings,
   RobotLogEntry,
-  BridgeCommand,
-  MarketSymbol
+  TradeRecord,
+  TradingRobot,
+  UserProfile,
 } from './src/types/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 dotenv.config();
+
+// ==================== ADMIN AUTH & SESSION STORE ====================
+interface AdminSession {
+  token: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+const ADMIN_SESSION_TTL_MS = 1000 * 60 * 60 * 8; // 8 hours
+const adminSessions = new Map<string, AdminSession>();
+
+// First-run claimed admin password hash (used ONLY when process.env.ADMIN_PASSCODE is unset/empty)
+let claimedAdminCreds: { salt: string; hashHex: string } | null = null;
+
+function hasEnvAdminPasscode(): boolean {
+  return Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
+}
+
+function isAdminConfigured(): boolean {
+  return hasEnvAdminPasscode() || claimedAdminCreds !== null;
+}
+
+function hashPasswordScrypt(password: string, saltHex: string): string {
+  return crypto.scryptSync(password, saltHex, 64).toString('hex');
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function verifyAdminPassword(candidate: string): boolean {
+  if (!candidate || typeof candidate !== 'string') return false;
+  const envPass = process.env.ADMIN_PASSCODE?.trim();
+  if (envPass) {
+    return timingSafeStringEqual(candidate, envPass);
+  }
+  if (!claimedAdminCreds) return false;
+  const candidateHash = hashPasswordScrypt(candidate, claimedAdminCreds.salt);
+  return timingSafeStringEqual(candidateHash, claimedAdminCreds.hashHex);
+}
+
+function issueAdminToken(): string {
+  const token = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  adminSessions.set(token, {
+    token,
+    createdAt: now,
+    expiresAt: now + ADMIN_SESSION_TTL_MS,
+  });
+  return token;
+}
+
+function extractBearerToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== 'string') return null;
+  if (!header.startsWith('Bearer ')) return null;
+  return header.slice(7).trim() || null;
+}
+
+function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
+  const token = extractBearerToken(req);
+  if (!token) {
+    return res.status(401).json({ success: false, error: 'Admin authorization required.' });
+  }
+  const session = adminSessions.get(token);
+  if (!session || session.expiresAt < Date.now()) {
+    if (session) adminSessions.delete(token);
+    return res.status(401).json({ success: false, error: 'Admin session expired. Sign in again.' });
+  }
+  next();
+}
+
+// ==================== CLOUD BROKER API & APK RELEASE CONFIG ====================
+let runtimeBrokerApiKey: string = (process.env.BROKER_API_KEY || process.env.TICKERALL_API_KEY || '').trim();
+
+let brokerApiConfig: BrokerApiConfig = {
+  ...PROVIDER_PRESETS.tickerall,
+  hasApiKey: runtimeBrokerApiKey.length > 0,
+  maskedApiKey: maskApiKey(runtimeBrokerApiKey),
+  lastSyncStatus: 'idle',
+  lastSyncMessage: 'Ready to connect to TickerAll Cloud API. Configure your API key in Admin Console to fetch demo/live accounts.',
+};
+
+let mobileReleaseConfig: MobileReleaseConfig = {
+  apkDownloadUrl: (process.env.APK_DOWNLOAD_URL || '').trim(),
+  githubRepoUrl: '',
+  apkVersion: '1.0.0',
+  apkPopupEnabled: true,
+  releaseNotes: 'Direct Android APK install with TickerAll / MetaApi cloud broker engine — zero PC bridge required.',
+};
+
+function maskApiKey(key: string): string {
+  if (!key) return '';
+  if (key.length <= 6) return '••••••';
+  return `${key.slice(0, 4)}••••••${key.slice(-4)}`;
+}
+
+function getSafeBrokerApiConfig(): BrokerApiConfig {
+  return {
+    ...brokerApiConfig,
+    hasApiKey: runtimeBrokerApiKey.length > 0,
+    maskedApiKey: maskApiKey(runtimeBrokerApiKey),
+  };
+}
+
+function getPublicAppConfig(): PublicAppConfig {
+  return {
+    provider: brokerApiConfig.provider,
+    providerLabel: brokerApiConfig.providerLabel,
+    dashboardUrl: brokerApiConfig.dashboardUrl,
+    hasApiKey: runtimeBrokerApiKey.length > 0,
+    demoOnlyTesting: brokerApiConfig.demoOnlyTesting,
+    lastSyncAt: brokerApiConfig.lastSyncAt,
+    lastSyncStatus: brokerApiConfig.lastSyncStatus,
+    lastSyncMessage: brokerApiConfig.lastSyncMessage,
+    mobileRelease: { ...mobileReleaseConfig },
+  };
+}
 
 // ==================== REAL ACCOUNT & TERMINAL STATE (NO SIMULATED DATA) ====================
 let userProfile: UserProfile = {
@@ -30,20 +165,18 @@ let userProfile: UserProfile = {
   email: 'trader@spectre-ai.com',
   avatarUrl: '/assets/aistudio/image_20261024-170351__9325d73b.png',
   tier: 'pro',
-  licenseKey: 'SPECTRE-PRO-8899-XPLUS-KEY',
+  licenseKey: 'SPECTRE-CLOUD-API-PRO',
   createdAt: new Date().toISOString(),
   isVerified: true,
   activeTradingMode: 'DEMO',
   liveTradingAuthorized: false,
 };
 
-// Accounts registered by the user; balances/equity/positions come strictly from real MT5 EA heartbeats
 let mt5Accounts: MT5Account[] = [];
 let openPositions: Position[] = [];
 let tradeHistory: TradeRecord[] = [];
 let brokerSymbols: MarketSymbol[] = [];
 let robotLogs: RobotLogEntry[] = [];
-let pendingBridgeCommands: BridgeCommand[] = [];
 
 let tradingRobots: TradingRobot[] = [
   {
@@ -172,13 +305,13 @@ let tradingRobots: TradingRobot[] = [
       todayProfit: 0,
       todayTrades: 0,
     },
-  }
+  },
 ];
 
 let riskSettings: RiskManagementSettings = {
-  maxDailyLossAmount: 750.00,
+  maxDailyLossAmount: 750.0,
   maxDailyDrawdownPercent: 4.0,
-  maxDailyProfitTarget: 1200.00,
+  maxDailyProfitTarget: 1200.0,
   maxDailyTrades: 10,
   maxConsecutiveLosses: 3,
   maxFloatingDrawdownPercent: 5.0,
@@ -186,8 +319,8 @@ let riskSettings: RiskManagementSettings = {
   closePositionsOnProfitTarget: false,
   brokerTimezone: 'GMT+2 (Server Time)',
   dailyResetTime: '00:00 Server Time',
-  todayLoss: 0.00,
-  todayProfit: 0.00,
+  todayLoss: 0.0,
+  todayProfit: 0.0,
   todayTrades: 0,
   consecutiveLosses: 0,
   isDailyLimitBreached: false,
@@ -206,33 +339,6 @@ function addLog(entry: Omit<RobotLogEntry, 'id' | 'timestamp'>) {
   }
 }
 
-function enqueueStrategySyncForConnectedTerminals() {
-  const activeTerminals = mt5Accounts.filter(a => a.terminalOnline);
-  const configPayload = {
-    robots: tradingRobots.reduce((acc, r) => {
-      acc[r.id] = {
-        status: r.status,
-        assignedSymbols: r.assignedSymbols,
-        settings: r.settings,
-      };
-      return acc;
-    }, {} as Record<string, any>),
-    riskSettings,
-  };
-
-  for (const acc of activeTerminals) {
-    pendingBridgeCommands.push({
-      id: `cmd-${Date.now()}-${acc.login}`,
-      accountId: acc.id,
-      login: acc.login,
-      command: 'SYNC_STRATEGIES',
-      params: configPayload,
-      status: 'PENDING',
-      createdAt: new Date().toISOString(),
-    });
-  }
-}
-
 function recomputeRobotPerformance(mode: 'DEMO' | 'LIVE') {
   const todayStr = new Date().toDateString();
   const modeHistory = tradeHistory.filter(t => !t.accountType || t.accountType === mode);
@@ -246,7 +352,7 @@ function recomputeRobotPerformance(mode: 'DEMO' | 'LIVE') {
     const grossLoss = Number(Math.abs(losses.reduce((s, t) => s + t.profit, 0)).toFixed(2));
     const netProfit = Number((grossProfit - grossLoss).toFixed(2));
     const winRate = totalTrades > 0 ? Number(((wins.length / totalTrades) * 100).toFixed(1)) : 0;
-    const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : (grossProfit > 0 ? 9.99 : 0);
+    const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 9.99 : 0;
     const todayTradesList = rTrades.filter(t => new Date(t.closeTime).toDateString() === todayStr);
     const todayProfit = Number(todayTradesList.reduce((s, t) => s + t.profit, 0).toFixed(2));
 
@@ -264,23 +370,16 @@ function recomputeRobotPerformance(mode: 'DEMO' | 'LIVE') {
         maxDrawdownPercent: 0,
         todayProfit,
         todayTrades: todayTradesList.length,
-      }
+      },
     };
   });
-}
-
-function isHeartbeatFresh(acc: MT5Account): boolean {
-  if (!acc.lastHeartbeat) return false;
-  const ageMs = Date.now() - new Date(acc.lastHeartbeat).getTime();
-  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= 20000;
 }
 
 function isAccountVerifiedAndOnline(acc: MT5Account): boolean {
   return (
     acc.status === 'connected' &&
     acc.terminalOnline === true &&
-    acc.brokerVerified === true &&
-    isHeartbeatFresh(acc)
+    acc.brokerVerified === true
   );
 }
 
@@ -307,28 +406,301 @@ function stopAllRobotsIfNoVerifiedAccount(reason: string) {
   }
 }
 
-// Mark stale terminals offline if no real heartbeat arrived within 20 seconds
-setInterval(() => {
-  for (const acc of mt5Accounts) {
-    if (acc.terminalOnline && acc.lastHeartbeat && !isHeartbeatFresh(acc)) {
-      acc.terminalOnline = false;
-      acc.status = 'disconnected';
+async function syncAllFromCloudProvider(silent = false): Promise<{
+  ok: boolean;
+  accounts: MT5Account[];
+  positions: Position[];
+  message: string;
+  latencyMs: number;
+}> {
+  if (!runtimeBrokerApiKey) {
+    const msg = `Configure your ${brokerApiConfig.providerLabel} API key in Admin Console to fetch real demo/live accounts.`;
+    brokerApiConfig.lastSyncStatus = 'idle';
+    brokerApiConfig.lastSyncMessage = msg;
+    return { ok: false, accounts: mt5Accounts, positions: openPositions, message: msg, latencyMs: 0 };
+  }
+
+  try {
+    const result = await fetchAccountsFromProvider(brokerApiConfig, runtimeBrokerApiKey);
+    brokerApiConfig.lastSyncAt = new Date().toISOString();
+    brokerApiConfig.lastSyncStatus = result.ok ? 'ok' : 'error';
+    brokerApiConfig.lastSyncMessage = result.message;
+
+    if (!result.ok) {
+      if (!silent) {
+        addLog({
+          robotId: 'SYSTEM',
+          level: 'error',
+          title: `${brokerApiConfig.providerLabel} Sync Failed`,
+          message: result.message,
+        });
+      }
+      return { ok: false, accounts: mt5Accounts, positions: openPositions, message: result.message, latencyMs: result.latencyMs };
+    }
+
+    // Merge returned cloud accounts with existing accounts (preserving manually linked accounts from the same provider)
+    const byKey = new Map<string, MT5Account>();
+    for (const acc of result.accounts) {
+      byKey.set(acc.externalAccountId || acc.login, acc);
+    }
+    mt5Accounts = Array.from(byKey.values());
+
+    // Fetch live open positions for verified online accounts
+    const allPositions: Position[] = [];
+    for (const acc of mt5Accounts.filter(isAccountVerifiedAndOnline)) {
+      try {
+        const accPositions = await fetchPositionsFromProvider(brokerApiConfig, runtimeBrokerApiKey, acc);
+        allPositions.push(...accPositions);
+      } catch {
+        // Skip individual account position fetch failure
+      }
+    }
+    openPositions = allPositions;
+
+    if (!silent) {
       addLog({
         robotId: 'SYSTEM',
-        level: 'alert',
-        title: 'MT5 Terminal Offline',
-        message: `No heartbeat received from MT5 Login #${acc.login} (${acc.broker}) for >20s.`,
+        level: 'info',
+        title: `${brokerApiConfig.providerLabel} Synced`,
+        message: result.message,
       });
     }
+
+    stopAllRobotsIfNoVerifiedAccount(
+      `All robots stopped because ${brokerApiConfig.providerLabel} has no verified online accounts.`
+    );
+
+    return {
+      ok: true,
+      accounts: mt5Accounts,
+      positions: openPositions,
+      message: result.message,
+      latencyMs: result.latencyMs,
+    };
+  } catch (err: any) {
+    const msg = err?.message || `Failed to reach ${brokerApiConfig.providerLabel}.`;
+    brokerApiConfig.lastSyncAt = new Date().toISOString();
+    brokerApiConfig.lastSyncStatus = 'error';
+    brokerApiConfig.lastSyncMessage = msg;
+    if (!silent) {
+      addLog({
+        robotId: 'SYSTEM',
+        level: 'error',
+        title: `${brokerApiConfig.providerLabel} Connection Error`,
+        message: msg,
+      });
+    }
+    return { ok: false, accounts: mt5Accounts, positions: openPositions, message: msg, latencyMs: 0 };
   }
-  stopAllRobotsIfNoVerifiedAccount('All robots stopped because no verified Demo or Live MT5 broker terminal is online.');
-}, 5000);
+}
+
+// Periodic background cloud sync when API key is configured
+setInterval(() => {
+  if (runtimeBrokerApiKey && mt5Accounts.length > 0) {
+    void syncAllFromCloudProvider(true);
+  }
+}, 20000);
 
 async function startServer() {
   const app = express();
   const PORT = parseInt(process.env.PORT || '3000', 10);
 
   app.use(express.json({ limit: '15mb' }));
+
+  // ==================== PUBLIC APP CONFIG (SAFE NON-SECRET FIELDS ONLY) ====================
+  app.get('/api/public/app-config', (req: Request, res: Response) => {
+    res.json({ success: true, config: getPublicAppConfig() });
+  });
+
+  // ==================== ADMIN AUTH & CONFIG ROUTES ====================
+  app.get('/api/admin/auth-status', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    const session = token ? adminSessions.get(token) : undefined;
+    const authenticated = Boolean(session && session.expiresAt > Date.now());
+    res.json({
+      success: true,
+      needsSetup: !isAdminConfigured(),
+      usesEnvPasscode: hasEnvAdminPasscode(),
+      authenticated,
+    });
+  });
+
+  app.post('/api/admin/setup', (req: Request, res: Response) => {
+    if (isAdminConfigured()) {
+      return res.status(403).json({
+        success: false,
+        error: hasEnvAdminPasscode()
+          ? 'Admin passcode is locked via server environment configuration.'
+          : 'Admin password has already been claimed. Please sign in.',
+      });
+    }
+    const { passcode } = req.body || {};
+    if (typeof passcode !== 'string' || passcode.trim().length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'Choose an admin password with at least 6 characters.',
+      });
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    claimedAdminCreds = {
+      salt,
+      hashHex: hashPasswordScrypt(passcode.trim(), salt),
+    };
+    const token = issueAdminToken();
+    addLog({
+      robotId: 'SYSTEM',
+      level: 'info',
+      title: 'Admin Console Claimed',
+      message: 'Initial admin credentials configured on server.',
+    });
+    res.json({ success: true, token, config: getSafeBrokerApiConfig(), mobileRelease: mobileReleaseConfig });
+  });
+
+  app.post('/api/admin/login', (req: Request, res: Response) => {
+    if (!isAdminConfigured()) {
+      return res.status(400).json({
+        success: false,
+        needsSetup: true,
+        error: 'Set up your initial admin password first.',
+      });
+    }
+    const { passcode } = req.body || {};
+    if (typeof passcode !== 'string' || !verifyAdminPassword(passcode.trim())) {
+      return res.status(401).json({ success: false, error: 'Invalid admin password.' });
+    }
+    const token = issueAdminToken();
+    res.json({ success: true, token, config: getSafeBrokerApiConfig(), mobileRelease: mobileReleaseConfig });
+  });
+
+  app.post('/api/admin/logout', requireAdminAuth, (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    if (token) adminSessions.delete(token);
+    res.json({ success: true });
+  });
+
+  app.get('/api/admin/config', requireAdminAuth, (req: Request, res: Response) => {
+    res.json({
+      success: true,
+      brokerApi: getSafeBrokerApiConfig(),
+      mobileRelease: mobileReleaseConfig,
+      presets: PROVIDER_PRESETS,
+    });
+  });
+
+  app.put('/api/admin/config', requireAdminAuth, async (req: Request, res: Response) => {
+    try {
+      const { brokerApi, apiKey, clearApiKey, mobileRelease } = req.body || {};
+
+      if (brokerApi && typeof brokerApi === 'object') {
+        const provider: BrokerApiProvider =
+          brokerApi.provider === 'metaapi'
+            ? 'metaapi'
+            : brokerApi.provider === 'custom'
+              ? 'custom'
+              : 'tickerall';
+        const preset = PROVIDER_PRESETS[provider];
+
+        const nextBaseUrl = String(brokerApi.baseUrl ?? preset.baseUrl).trim();
+        await assertSafeOutboundHttpsUrl(nextBaseUrl);
+
+        const nextClientApiUrl = String(brokerApi.clientApiUrl ?? preset.clientApiUrl ?? '').trim();
+        if (nextClientApiUrl) {
+          await assertSafeOutboundHttpsUrl(nextClientApiUrl);
+        }
+
+        const nextDashboardUrl = validateSafeExternalOrRelativeUrl(
+          String(brokerApi.dashboardUrl ?? preset.dashboardUrl),
+          false
+        );
+
+        const providerChanged = brokerApiConfig.provider !== provider;
+
+        brokerApiConfig = {
+          ...brokerApiConfig,
+          provider,
+          providerLabel: String(brokerApi.providerLabel || preset.providerLabel).trim().slice(0, 80),
+          dashboardUrl: nextDashboardUrl || preset.dashboardUrl,
+          baseUrl: nextBaseUrl,
+          clientApiUrl: nextClientApiUrl,
+          accountsEndpoint: String(brokerApi.accountsEndpoint ?? preset.accountsEndpoint).trim() || preset.accountsEndpoint,
+          sessionsEndpoint: String(brokerApi.sessionsEndpoint ?? preset.sessionsEndpoint).trim() || preset.sessionsEndpoint,
+          positionsEndpoint: String(brokerApi.positionsEndpoint ?? preset.positionsEndpoint).trim() || preset.positionsEndpoint,
+          ordersEndpoint: String(brokerApi.ordersEndpoint ?? preset.ordersEndpoint).trim() || preset.ordersEndpoint,
+          authHeaderName: String(brokerApi.authHeaderName ?? preset.authHeaderName).trim() || preset.authHeaderName,
+          authPrefix: typeof brokerApi.authPrefix === 'string' ? brokerApi.authPrefix : preset.authPrefix,
+          demoOnlyTesting: Boolean(brokerApi.demoOnlyTesting),
+        };
+
+        if (providerChanged) {
+          mt5Accounts = [];
+          openPositions = [];
+          stopAllRobotsIfNoVerifiedAccount(
+            `Switched cloud broker API provider to ${brokerApiConfig.providerLabel}. Re-sync accounts to resume.`
+          );
+        }
+      }
+
+      if (clearApiKey === true) {
+        runtimeBrokerApiKey = '';
+      } else if (typeof apiKey === 'string' && apiKey.trim().length > 0) {
+        runtimeBrokerApiKey = apiKey.trim();
+      }
+
+      brokerApiConfig.hasApiKey = runtimeBrokerApiKey.length > 0;
+      brokerApiConfig.maskedApiKey = maskApiKey(runtimeBrokerApiKey);
+
+      if (mobileRelease && typeof mobileRelease === 'object') {
+        const nextApkUrl = validateSafeExternalOrRelativeUrl(
+          String(mobileRelease.apkDownloadUrl ?? mobileReleaseConfig.apkDownloadUrl),
+          true
+        );
+        const nextGithubUrl = validateSafeExternalOrRelativeUrl(
+          String(mobileRelease.githubRepoUrl ?? mobileReleaseConfig.githubRepoUrl),
+          false
+        );
+
+        mobileReleaseConfig = {
+          apkDownloadUrl: nextApkUrl,
+          githubRepoUrl: nextGithubUrl,
+          apkVersion: String(mobileRelease.apkVersion ?? mobileReleaseConfig.apkVersion).trim().slice(0, 24) || '1.0.0',
+          apkPopupEnabled:
+            mobileRelease.apkPopupEnabled !== undefined
+              ? Boolean(mobileRelease.apkPopupEnabled)
+              : mobileReleaseConfig.apkPopupEnabled,
+          releaseNotes: String(mobileRelease.releaseNotes ?? mobileReleaseConfig.releaseNotes).trim().slice(0, 240),
+        };
+      }
+
+      addLog({
+        robotId: 'SYSTEM',
+        level: 'info',
+        title: 'Admin API Configuration Updated',
+        message: `Active provider: ${brokerApiConfig.providerLabel} (${brokerApiConfig.baseUrl}) · Demo-only filter: ${brokerApiConfig.demoOnlyTesting ? 'ON' : 'OFF'}.`,
+      });
+
+      res.json({
+        success: true,
+        brokerApi: getSafeBrokerApiConfig(),
+        mobileRelease: mobileReleaseConfig,
+      });
+    } catch (err: any) {
+      res.status(400).json({
+        success: false,
+        error: err?.message || 'Invalid admin configuration parameters.',
+      });
+    }
+  });
+
+  app.post('/api/admin/test-connection', requireAdminAuth, async (req: Request, res: Response) => {
+    const syncResult = await syncAllFromCloudProvider(false);
+    res.status(syncResult.ok ? 200 : 400).json({
+      success: syncResult.ok,
+      latencyMs: syncResult.latencyMs,
+      accountCount: syncResult.accounts.length,
+      message: syncResult.message,
+      brokerApi: getSafeBrokerApiConfig(),
+    });
+  });
 
   // ==================== AUTH & USER PROFILE ====================
   app.get('/api/auth/me', (req: Request, res: Response) => {
@@ -374,113 +746,130 @@ async function startServer() {
     res.json({ success: true, user: userProfile });
   });
 
-  // ==================== MT5 ACCOUNTS CRUD (REAL BROKER LOGINS ONLY) ====================
+  // ==================== CLOUD MT5 ACCOUNTS (TICKERALL / METAAPI / CUSTOM API) ====================
   app.get('/api/mt5/accounts', (req: Request, res: Response) => {
     res.json({ success: true, accounts: mt5Accounts });
   });
 
-  app.post('/api/mt5/accounts', (req: Request, res: Response) => {
-    const { name, broker, login, password, server, accountType, currency, leverage } = req.body;
-    if (!name || !broker || !login || !password || !server) {
-      return res.status(400).json({ success: false, error: 'All broker details (name, broker, MT5 login ID, trading password, and server) are required.' });
+  app.post('/api/mt5/accounts/sync-provider', async (req: Request, res: Response) => {
+    const result = await syncAllFromCloudProvider(false);
+    res.status(result.ok ? 200 : 400).json({
+      success: result.ok,
+      accounts: result.accounts,
+      positions: result.positions,
+      latencyMs: result.latencyMs,
+      message: result.message,
+    });
+  });
+
+  app.post('/api/mt5/accounts', async (req: Request, res: Response) => {
+    const { name, broker, login, password, server, accountType, currency, leverage, externalAccountId } = req.body || {};
+    const cleanExternalId = externalAccountId ? String(externalAccountId).trim() : '';
+
+    if (!cleanExternalId && (!name || !broker || !login || !password || !server)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Provide your broker login ID, trading password, and server name (or a Cloud Account ID from your provider dashboard).',
+      });
     }
 
-    const cleanLogin = String(login).trim();
-    if (!/^\d{4,15}$/.test(cleanLogin)) {
-      return res.status(400).json({ success: false, error: 'Invalid MT5 Login ID. Enter your numeric broker MT5 account number (4-15 digits).' });
+    const cleanLogin = login ? String(login).trim() : '';
+    if (cleanLogin && !/^\d{4,15}$/.test(cleanLogin)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid MT5 Login ID. Enter a numeric MT5 account number (4-15 digits).',
+      });
     }
 
-    const existing = mt5Accounts.find(a => a.login === cleanLogin && a.server.toLowerCase() === String(server).trim().toLowerCase());
-    if (existing) {
-      return res.status(400).json({ success: false, error: `Account #${cleanLogin} on ${server} is already registered.` });
+    const requestedType: 'DEMO' | 'LIVE' = accountType === 'LIVE' ? 'LIVE' : 'DEMO';
+    if (brokerApiConfig.demoOnlyTesting && requestedType === 'LIVE') {
+      return res.status(400).json({
+        success: false,
+        error: `Admin has Demo-Only Testing enabled for ${brokerApiConfig.providerLabel}. Connect a DEMO account or switch mode in Admin Console.`,
+      });
     }
 
-    // Do NOT fabricate balances or fake online status. Wait for real MT5 EA terminal heartbeat to verify true broker data.
-    const newAccount: MT5Account = {
-      id: `acc-${Date.now()}`,
-      name: String(name).trim(),
-      broker: String(broker).trim(),
+    const result = await connectBrokerAccountViaProvider(brokerApiConfig, runtimeBrokerApiKey, {
+      name: String(name || `${broker || brokerApiConfig.providerLabel} #${cleanLogin || cleanExternalId}`).trim(),
+      broker: String(broker || brokerApiConfig.providerLabel).trim(),
       login: cleanLogin,
-      maskedPassword: '••••••••••',
-      server: String(server).trim(),
-      accountType: accountType === 'LIVE' ? 'LIVE' : 'DEMO',
-      currency: currency || 'USD',
-      status: 'disconnected',
-      balance: 0,
-      equity: 0,
-      margin: 0,
-      freeMargin: 0,
-      marginLevel: 0,
-      leverage: Number(leverage) || 0,
-      profit: 0,
-      lastHeartbeat: '',
-      pingMs: 0,
-      terminalOnline: false,
-      brokerVerified: false,
-      verificationStatus: 'unverified',
-      verificationError: 'Awaiting live MT5 EA bridge handshake to verify broker account details.',
-    };
+      password: String(password || ''),
+      server: String(server || '').trim(),
+      accountType: requestedType,
+      currency: String(currency || 'USD'),
+      leverage: Number(leverage) || 100,
+      externalAccountId: cleanExternalId || undefined,
+    });
 
-    mt5Accounts.push(newAccount);
+    if (!result.ok || !result.account) {
+      addLog({
+        robotId: 'SYSTEM',
+        level: 'error',
+        title: `${brokerApiConfig.providerLabel} Verification Failed`,
+        message: result.error || 'Could not verify broker account with cloud API.',
+      });
+      return res.status(400).json({
+        success: false,
+        error: result.error || 'Could not verify broker account with cloud API.',
+      });
+    }
+
+    const existingIdx = mt5Accounts.findIndex(
+      a =>
+        (result.account!.externalAccountId && a.externalAccountId === result.account!.externalAccountId) ||
+        (a.login === result.account!.login && a.server.toLowerCase() === result.account!.server.toLowerCase())
+    );
+    if (existingIdx >= 0) {
+      mt5Accounts[existingIdx] = result.account;
+    } else {
+      mt5Accounts.push(result.account);
+    }
 
     addLog({
       robotId: 'SYSTEM',
       level: 'info',
-      title: 'MT5 Broker Login Added (Unverified)',
-      message: `Registered ${newAccount.accountType} account #${newAccount.login} (${newAccount.broker} · ${newAccount.server}). Connect Spectre_Bridge_EA.mq5 to verify real broker data.`
+      title: `Cloud Account Verified (${result.account.accountType})`,
+      message: `Connected #${result.account.login} (${result.account.broker}) via ${brokerApiConfig.providerLabel} | Balance: ${result.account.balance} ${result.account.currency}.`,
     });
 
-    res.json({ success: true, account: newAccount });
+    res.json({ success: true, account: result.account });
   });
 
-  app.post('/api/mt5/accounts/:id/test', (req: Request, res: Response) => {
+  app.post('/api/mt5/accounts/:id/test', async (req: Request, res: Response) => {
     const { id } = req.params;
     const account = mt5Accounts.find(a => a.id === id);
     if (!account) return res.status(404).json({ success: false, error: 'Account not found' });
 
-    const isVerifiedOnline = isAccountVerifiedAndOnline(account);
-    const ageMs = account.lastHeartbeat ? Date.now() - new Date(account.lastHeartbeat).getTime() : Infinity;
+    const syncRes = await syncAllFromCloudProvider(true);
+    const refreshed = mt5Accounts.find(a => a.id === id || a.login === account.login) || account;
+    const isVerifiedOnline = isAccountVerifiedAndOnline(refreshed);
 
     res.json({
       success: isVerifiedOnline,
-      verified: Boolean(account.brokerVerified),
-      pingMs: isVerifiedOnline ? account.pingMs : 0,
-      status: isVerifiedOnline ? 'ONLINE' : (account.verificationStatus === 'mismatch' ? 'MISMATCH' : 'OFFLINE'),
+      verified: Boolean(refreshed.brokerVerified),
+      pingMs: isVerifiedOnline ? syncRes.latencyMs || refreshed.pingMs : 0,
+      status: isVerifiedOnline ? 'ONLINE' : 'OFFLINE',
       message: isVerifiedOnline
-        ? `MT5 Terminal #${account.login} VERIFIED & ONLINE (Last heartbeat ${Math.round(ageMs / 1000)}s ago).`
-        : account.verificationStatus === 'mismatch'
-          ? (account.verificationError || `Account #${account.login} broker details do not match live MT5 terminal.`)
-          : `MT5 Terminal #${account.login} is OFFLINE / UNVERIFIED. Attach Spectre_Bridge_EA.mq5 to MT5 Desktop/VPS for login #${account.login} on ${account.server}.`
+        ? `${brokerApiConfig.providerLabel} verified #${refreshed.login} (${refreshed.accountType}) — Balance: ${refreshed.balance} ${refreshed.currency}.`
+        : syncRes.message || `Account #${refreshed.login} is offline on ${brokerApiConfig.providerLabel}.`,
     });
   });
 
-  app.post('/api/mt5/accounts/:id/connect', (req: Request, res: Response) => {
+  app.post('/api/mt5/accounts/:id/connect', async (req: Request, res: Response) => {
     const { id } = req.params;
     const account = mt5Accounts.find(a => a.id === id);
     if (!account) return res.status(404).json({ success: false, error: 'Account not found' });
 
-    if (account.verificationStatus === 'mismatch') {
-      return res.status(400).json({
-        success: false,
-        error: account.verificationError || 'Broker details mismatch. Delete and re-register with exact MT5 login, server, and account type.',
-        account,
-      });
-    }
+    const syncRes = await syncAllFromCloudProvider(false);
+    const refreshed = mt5Accounts.find(a => a.id === id || a.login === account.login) || account;
+    const isVerified = isAccountVerifiedAndOnline(refreshed);
 
-    const isVerifiedFresh = Boolean(account.brokerVerified && isHeartbeatFresh(account));
-    account.status = isVerifiedFresh ? 'connected' : 'connecting';
-    account.terminalOnline = isVerifiedFresh;
-
-    addLog({
-      robotId: 'SYSTEM',
-      level: isVerifiedFresh ? 'info' : 'alert',
-      title: isVerifiedFresh ? 'MT5 Terminal Verified & Connected' : 'Awaiting MT5 EA Handshake',
-      message: isVerifiedFresh
-        ? `Account #${account.login} (${account.broker}) verified and active.`
-        : `Waiting for Spectre_Bridge_EA.mq5 heartbeat from MT5 Login #${account.login} (${account.server}) to verify real broker data.`
+    res.json({
+      success: isVerified,
+      verified: isVerified,
+      account: refreshed,
+      message: syncRes.message,
     });
-
-    res.json({ success: true, verified: isVerifiedFresh, account });
   });
 
   app.post('/api/mt5/accounts/:id/disconnect', (req: Request, res: Response) => {
@@ -494,11 +883,11 @@ async function startServer() {
     addLog({
       robotId: 'SYSTEM',
       level: 'alert',
-      title: 'MT5 Terminal Disconnected',
-      message: `Account #${account.login} was disconnected by user.`
+      title: 'Cloud Account Disconnected',
+      message: `Account #${account.login} was disconnected by user.`,
     });
 
-    stopAllRobotsIfNoVerifiedAccount('Stopped active robots because the connected MT5 broker account was disconnected.');
+    stopAllRobotsIfNoVerifiedAccount('Stopped active robots because the connected cloud broker account was disconnected.');
     res.json({ success: true, account, robots: tradingRobots });
   });
 
@@ -511,10 +900,10 @@ async function startServer() {
       addLog({
         robotId: 'SYSTEM',
         level: 'info',
-        title: 'MT5 Account Removed',
-        message: `Removed account #${target.login} (${target.broker}).`
+        title: 'Cloud Account Removed',
+        message: `Removed account #${target.login} (${target.broker}).`,
       });
-      stopAllRobotsIfNoVerifiedAccount('Stopped active robots because the verified MT5 broker account was removed.');
+      stopAllRobotsIfNoVerifiedAccount('Stopped active robots because the verified cloud broker account was removed.');
     }
     res.json({ success: true, message: 'Account deleted', robots: tradingRobots });
   });
@@ -532,7 +921,7 @@ async function startServer() {
 
   app.put('/api/mt5/robots/:id/status', (req: Request, res: Response) => {
     const { id } = req.params;
-    const { status } = req.body; // 'running' | 'paused' | 'stopped'
+    const { status } = req.body;
     const robot = tradingRobots.find(r => r.id === id);
     if (!robot) return res.status(404).json({ success: false, error: 'Robot not found' });
 
@@ -541,18 +930,14 @@ async function startServer() {
 
       if (verifiedConnected.length === 0) {
         robot.status = 'stopped';
-        const mismatchAcc = mt5Accounts.find(a => a.verificationStatus === 'mismatch');
-        const unverifiedAcc = mt5Accounts[0];
-        const errorMsg = mismatchAcc
-          ? (mismatchAcc.verificationError || `Broker details mismatch on #${mismatchAcc.login}. Verify login, server, and account type.`)
-          : unverifiedAcc
-            ? `Cannot start: MT5 account #${unverifiedAcc.login} (${unverifiedAcc.server}) is not connected & verified by live broker telemetry yet.`
-            : 'Cannot start: Connect and verify a real Demo or Live MT5 broker account before starting trading robots.';
+        const errorMsg = !runtimeBrokerApiKey
+          ? `Cannot start: Configure your ${brokerApiConfig.providerLabel} API key in the Admin Console and sync a verified Demo or Live account first.`
+          : `Cannot start: No verified online account found on ${brokerApiConfig.providerLabel}. Sync or connect a real Demo/Live broker account first.`;
 
         addLog({
           robotId: robot.id,
           level: 'error',
-          title: 'Start Blocked (Account Not Verified)',
+          title: 'Start Blocked (No Verified Cloud Account)',
           message: errorMsg,
         });
 
@@ -567,7 +952,6 @@ async function startServer() {
       const activeModeAccount = verifiedConnected.find(a => a.accountType === userProfile.activeTradingMode);
       const selectedVerifiedAccount = activeModeAccount || verifiedConnected[0];
 
-      // Ensure activeTradingMode aligns if user only connected a verified LIVE or DEMO account
       if (selectedVerifiedAccount && selectedVerifiedAccount.accountType !== userProfile.activeTradingMode) {
         if (selectedVerifiedAccount.accountType === 'LIVE' && !userProfile.liveTradingAuthorized) {
           robot.status = 'stopped';
@@ -586,23 +970,25 @@ async function startServer() {
         robotId: robot.id,
         level: 'info',
         title: `Robot State: RUNNING (${selectedVerifiedAccount.accountType})`,
-        message: `${robot.displayName} started on verified ${selectedVerifiedAccount.accountType} account #${selectedVerifiedAccount.login} (${selectedVerifiedAccount.broker}).`
+        message: `${robot.displayName} started via ${brokerApiConfig.providerLabel} on verified ${selectedVerifiedAccount.accountType} #${selectedVerifiedAccount.login} (${selectedVerifiedAccount.broker}).`,
       });
 
-      enqueueStrategySyncForConnectedTerminals();
-      return res.json({ success: true, robot, verifiedAccount: selectedVerifiedAccount, activeTradingMode: userProfile.activeTradingMode });
+      return res.json({
+        success: true,
+        robot,
+        verifiedAccount: selectedVerifiedAccount,
+        activeTradingMode: userProfile.activeTradingMode,
+      });
     }
 
     robot.status = status === 'paused' ? 'paused' : 'stopped';
-
     addLog({
       robotId: robot.id,
       level: 'alert',
       title: `Robot State: ${robot.status.toUpperCase()}`,
-      message: `${robot.displayName} set to ${robot.status.toUpperCase()}. Strategy configuration queued for MT5 EA.`
+      message: `${robot.displayName} set to ${robot.status.toUpperCase()} on ${brokerApiConfig.providerLabel}.`,
     });
 
-    enqueueStrategySyncForConnectedTerminals();
     res.json({ success: true, robot });
   });
 
@@ -613,15 +999,12 @@ async function startServer() {
     if (!robot) return res.status(404).json({ success: false, error: 'Robot not found' });
 
     robot.settings = { ...robot.settings, ...settings };
-
     addLog({
       robotId: robot.id,
       level: 'info',
       title: 'Strategy Settings Updated',
-      message: `${robot.displayName} strategy & risk rules updated and queued for MT5 EA.`
+      message: `${robot.displayName} strategy & risk rules saved for ${brokerApiConfig.providerLabel} execution.`,
     });
-
-    enqueueStrategySyncForConnectedTerminals();
     res.json({ success: true, robot });
   });
 
@@ -636,115 +1019,110 @@ async function startServer() {
       robotId: robot.id,
       level: 'info',
       title: 'Trading Symbols Updated',
-      message: `${robot.displayName} assigned instruments: ${robot.assignedSymbols.join(', ') || 'None'}.`
+      message: `${robot.displayName} assigned instruments: ${robot.assignedSymbols.join(', ') || 'None'}.`,
     });
-    enqueueStrategySyncForConnectedTerminals();
     res.json({ success: true, robot });
   });
 
-  // ==================== POSITIONS & REAL MT5 EXECUTION ====================
+  // ==================== POSITIONS & CLOUD EXECUTION ====================
   app.get('/api/mt5/positions', (req: Request, res: Response) => {
     const mode = userProfile.activeTradingMode;
     const filtered = openPositions.filter(p => !p.accountType || p.accountType === mode);
     res.json({ success: true, positions: filtered });
   });
 
-  app.post('/api/mt5/positions/close', (req: Request, res: Response) => {
+  app.post('/api/mt5/positions/close', async (req: Request, res: Response) => {
     const { ticket } = req.body;
     const pos = openPositions.find(p => p.ticket === ticket);
     if (!pos) return res.status(404).json({ success: false, error: 'Position ticket not found' });
 
-    const targetAccount = mt5Accounts.find(a => a.id === pos.accountId) || mt5Accounts.find(a => a.terminalOnline);
-    if (!targetAccount || !targetAccount.terminalOnline) {
+    const targetAccount = mt5Accounts.find(a => a.id === pos.accountId) || mt5Accounts.find(isAccountVerifiedAndOnline);
+    if (!targetAccount || !isAccountVerifiedAndOnline(targetAccount)) {
       return res.status(400).json({
         success: false,
-        error: 'No online MT5 desktop EA connected to execute close order.'
+        error: `No online ${brokerApiConfig.providerLabel} account connected to close position.`,
       });
     }
 
-    pendingBridgeCommands.push({
-      id: `cmd-${Date.now()}`,
-      accountId: targetAccount.id,
-      login: targetAccount.login,
-      command: 'CLOSE_TRADE',
-      params: { ticket },
-      status: 'PENDING',
-      createdAt: new Date().toISOString(),
-    });
+    const result = await closePositionViaProvider(brokerApiConfig, runtimeBrokerApiKey, targetAccount, pos);
+    if (!result.ok) {
+      return res.status(400).json({ success: false, error: result.error });
+    }
 
+    openPositions = openPositions.filter(p => p.ticket !== ticket);
     addLog({
       robotId: pos.robotId,
       level: 'execution',
-      title: `Close Command Queued #${ticket}`,
-      message: `Dispatched CLOSE_TRADE for #${ticket} (${pos.symbol}) to MT5 Login #${targetAccount.login}. Awaiting MT5 execution confirmation.`
+      title: `Position Closed #${ticket}`,
+      message: `Closed ${pos.symbol} via ${brokerApiConfig.providerLabel} on account #${targetAccount.login}.`,
     });
 
-    res.json({ success: true, queued: true, ticket });
+    res.json({ success: true, ticket });
   });
 
-  app.post('/api/mt5/positions/close-all', (req: Request, res: Response) => {
-    const activeOnline = mt5Accounts.filter(a => a.terminalOnline && a.accountType === userProfile.activeTradingMode);
+  app.post('/api/mt5/positions/close-all', async (req: Request, res: Response) => {
+    const activeOnline = mt5Accounts.filter(
+      a => isAccountVerifiedAndOnline(a) && a.accountType === userProfile.activeTradingMode
+    );
     if (activeOnline.length === 0) {
       return res.status(400).json({
         success: false,
-        error: `No online ${userProfile.activeTradingMode} MT5 terminal connected to execute Close All.`
+        error: `No online ${userProfile.activeTradingMode} cloud account connected to execute Close All.`,
       });
     }
 
-    for (const acc of activeOnline) {
-      pendingBridgeCommands.push({
-        id: `cmd-${Date.now()}-${acc.login}`,
-        accountId: acc.id,
-        login: acc.login,
-        command: 'CLOSE_ALL',
-        params: {},
-        status: 'PENDING',
-        createdAt: new Date().toISOString(),
-      });
+    let closedCount = 0;
+    for (const pos of [...openPositions]) {
+      const acc = activeOnline.find(a => a.id === pos.accountId) || activeOnline[0];
+      if (!acc) continue;
+      const result = await closePositionViaProvider(brokerApiConfig, runtimeBrokerApiKey, acc, pos);
+      if (result.ok) {
+        closedCount += 1;
+        openPositions = openPositions.filter(p => p.ticket !== pos.ticket);
+      }
     }
 
     addLog({
       robotId: 'SYSTEM',
       level: 'alert',
-      title: 'EMERGENCY: Close All Queued',
-      message: `Dispatched CLOSE_ALL directive to ${activeOnline.length} online ${userProfile.activeTradingMode} MT5 terminal(s).`
+      title: 'EMERGENCY: Close All Executed',
+      message: `Closed ${closedCount} open position(s) via ${brokerApiConfig.providerLabel}.`,
     });
 
-    res.json({ success: true, queued: true, terminalCount: activeOnline.length });
+    res.json({ success: true, closedCount, terminalCount: activeOnline.length });
   });
 
-  app.put('/api/mt5/positions/:ticket/modify', (req: Request, res: Response) => {
+  app.put('/api/mt5/positions/:ticket/modify', async (req: Request, res: Response) => {
     const ticket = parseInt(req.params.ticket, 10);
     const { sl, tp } = req.body;
     const pos = openPositions.find(p => p.ticket === ticket);
     if (!pos) return res.status(404).json({ success: false, error: 'Position ticket not found' });
 
-    const targetAccount = mt5Accounts.find(a => a.id === pos.accountId) || mt5Accounts.find(a => a.terminalOnline);
-    if (!targetAccount || !targetAccount.terminalOnline) {
+    const targetAccount = mt5Accounts.find(a => a.id === pos.accountId) || mt5Accounts.find(isAccountVerifiedAndOnline);
+    if (!targetAccount || !isAccountVerifiedAndOnline(targetAccount)) {
       return res.status(400).json({
         success: false,
-        error: 'No online MT5 desktop EA connected to modify SL/TP.'
+        error: `No online ${brokerApiConfig.providerLabel} account connected to modify SL/TP.`,
       });
     }
 
-    pendingBridgeCommands.push({
-      id: `cmd-${Date.now()}`,
-      accountId: targetAccount.id,
-      login: targetAccount.login,
-      command: 'MODIFY_POSITION',
-      params: { ticket, sl: sl !== undefined ? Number(sl) : pos.sl, tp: tp !== undefined ? Number(tp) : pos.tp },
-      status: 'PENDING',
-      createdAt: new Date().toISOString(),
-    });
+    const nextSl = sl !== undefined ? Number(sl) : pos.sl;
+    const nextTp = tp !== undefined ? Number(tp) : pos.tp;
+    const result = await modifyPositionViaProvider(brokerApiConfig, runtimeBrokerApiKey, targetAccount, pos, nextSl, nextTp);
+    if (!result.ok) {
+      return res.status(400).json({ success: false, error: result.error });
+    }
 
+    pos.sl = nextSl;
+    pos.tp = nextTp;
     addLog({
       robotId: pos.robotId,
       level: 'execution',
-      title: `Modify SL/TP Queued #${ticket}`,
-      message: `Dispatched SL=${sl ?? pos.sl}, TP=${tp ?? pos.tp} to MT5 Login #${targetAccount.login}.`
+      title: `Modified SL/TP #${ticket}`,
+      message: `Updated SL=${nextSl}, TP=${nextTp} via ${brokerApiConfig.providerLabel} on #${targetAccount.login}.`,
     });
 
-    res.json({ success: true, queued: true, position: pos });
+    res.json({ success: true, position: pos });
   });
 
   // ==================== RISK CONTROLS ====================
@@ -754,7 +1132,6 @@ async function startServer() {
 
   app.put('/api/mt5/risk', (req: Request, res: Response) => {
     riskSettings = { ...riskSettings, ...req.body };
-    enqueueStrategySyncForConnectedTerminals();
     res.json({ success: true, riskSettings });
   });
 
@@ -771,14 +1148,13 @@ async function startServer() {
       robotId: 'SYSTEM',
       level: 'info',
       title: 'Daily Risk Counters Reset',
-      message: 'Daily drawdown and profit target counters reset manually by user.'
+      message: 'Daily drawdown and profit target counters reset manually by user.',
     });
 
-    enqueueStrategySyncForConnectedTerminals();
     res.json({ success: true, riskSettings });
   });
 
-  // ==================== REPORTS & ANALYTICS (REAL HISTORY ONLY) ====================
+  // ==================== REPORTS & ANALYTICS ====================
   app.get('/api/mt5/reports', (req: Request, res: Response) => {
     const mode = userProfile.activeTradingMode;
     const modeHistory = tradeHistory.filter(t => !t.accountType || t.accountType === mode);
@@ -790,7 +1166,7 @@ async function startServer() {
     const grossLoss = Math.abs(modeHistory.filter(t => t.profit < 0).reduce((sum, t) => sum + t.profit, 0));
     const netProfit = Number((grossProfit - grossLoss).toFixed(2));
     const winRate = totalTrades > 0 ? Number(((winningTrades / totalTrades) * 100).toFixed(1)) : 0;
-    const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : (grossProfit > 0 ? 9.99 : 0);
+    const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 9.99 : 0;
     const avgWin = winningTrades > 0 ? Number((grossProfit / winningTrades).toFixed(2)) : 0;
     const avgLoss = losingTrades > 0 ? Number((grossLoss / losingTrades).toFixed(2)) : 0;
 
@@ -833,292 +1209,6 @@ async function startServer() {
     res.json({ success: true, logs: robotLogs });
   });
 
-  // ==================== MQL5 DESKTOP EA BRIDGE ENDPOINTS ====================
-  app.get('/api/mt5/bridge/download-ea', (req: Request, res: Response) => {
-    const hostUrl = process.env.APP_URL || `http://${req.headers.host || 'localhost:3000'}`;
-    const firstAcc = mt5Accounts[0];
-    const code = generateMQL5SourceCode(hostUrl, firstAcc?.id || '', userProfile.licenseKey);
-    res.setHeader('Content-Type', 'text/plain');
-    res.setHeader('Content-Disposition', 'attachment; filename="Spectre_Bridge_EA.mq5"');
-    res.send(code);
-  });
-
-  app.get('/api/mt5/bridge/config', (req: Request, res: Response) => {
-    const robotMap = tradingRobots.reduce((acc, r) => {
-      acc[r.id] = {
-        status: r.status,
-        assignedSymbols: r.assignedSymbols,
-        settings: r.settings,
-      };
-      return acc;
-    }, {} as Record<string, any>);
-
-    res.json({
-      success: true,
-      ...robotMap,
-      riskSettings,
-    });
-  });
-
-  app.post('/api/mt5/bridge/heartbeat', (req: Request, res: Response) => {
-    const headerKey = req.headers['x-spectre-key'];
-    if (headerKey && String(headerKey).trim() !== userProfile.licenseKey) {
-      return res.status(401).json({ success: false, verified: false, error: 'Invalid Spectre license key in MT5 bridge request.' });
-    }
-
-    const {
-      login,
-      broker,
-      server,
-      currency,
-      accountType,
-      balance,
-      equity,
-      margin,
-      freeMargin,
-      profit,
-      leverage,
-      positions,
-      symbols,
-      closedDeals,
-    } = req.body;
-
-    const cleanLogin = login !== undefined && login !== null ? String(login).trim() : '';
-    const cleanBroker = broker ? String(broker).trim() : '';
-    const cleanServer = server ? String(server).trim() : '';
-    const normalizedType = accountType === 'LIVE' || accountType === 'DEMO' ? accountType : null;
-    const numBalance = Number(balance);
-    const numEquity = Number(equity);
-
-    if (
-      !/^\d{4,15}$/.test(cleanLogin) ||
-      !cleanBroker ||
-      !cleanServer ||
-      !normalizedType ||
-      !Number.isFinite(numBalance) ||
-      numBalance < 0 ||
-      !Number.isFinite(numEquity) ||
-      numEquity < 0
-    ) {
-      return res.status(400).json({
-        success: false,
-        verified: false,
-        error: 'Incomplete or invalid MT5 broker telemetry (valid numeric login, broker, server, DEMO/LIVE accountType, balance, and equity are required).'
-      });
-    }
-
-    let acc = mt5Accounts.find(a => a.login === cleanLogin);
-
-    // If the user hasn't manually added this login yet, auto-register the real MT5 terminal as verified
-    if (!acc) {
-      acc = {
-        id: `acc-${Date.now()}`,
-        name: `${cleanBroker} #${cleanLogin}`,
-        broker: cleanBroker,
-        login: cleanLogin,
-        server: cleanServer,
-        accountType: normalizedType,
-        currency: currency || 'USD',
-        status: 'connected',
-        balance: numBalance,
-        equity: numEquity,
-        margin: Number(margin) || 0,
-        freeMargin: Number(freeMargin) || 0,
-        marginLevel: 0,
-        leverage: Number(leverage) || 100,
-        profit: Number(profit) || 0,
-        lastHeartbeat: new Date().toISOString(),
-        pingMs: 1,
-        terminalOnline: true,
-        brokerVerified: true,
-        verificationStatus: 'verified',
-      };
-      acc.marginLevel = acc.margin > 0 ? Number(((acc.equity / acc.margin) * 100).toFixed(2)) : 0;
-      mt5Accounts.push(acc);
-      addLog({
-        robotId: 'SYSTEM',
-        level: 'info',
-        title: `Live MT5 Terminal Verified (#${cleanLogin})`,
-        message: `Verified ${acc.accountType} terminal: ${acc.broker} (${acc.server}) | Balance: ${acc.balance} ${acc.currency}.`,
-      });
-    } else {
-      // Strictly verify registered account details against real MT5 terminal telemetry
-      const regServer = acc.server.trim().toLowerCase();
-      const liveServer = cleanServer.toLowerCase();
-      const regBroker = acc.broker.trim().toLowerCase();
-      const liveBroker = cleanBroker.toLowerCase();
-
-      const serverMatches = regServer === liveServer;
-      const typeMatches = acc.accountType === normalizedType;
-      const brokerMatches = liveBroker.includes(regBroker) || regBroker.includes(liveBroker);
-
-      if (!serverMatches || !typeMatches || !brokerMatches) {
-        const reasons: string[] = [];
-        if (!serverMatches) reasons.push(`server "${acc.server}" != "${cleanServer}"`);
-        if (!typeMatches) reasons.push(`type "${acc.accountType}" != "${normalizedType}"`);
-        if (!brokerMatches) reasons.push(`broker "${acc.broker}" != "${cleanBroker}"`);
-
-        acc.brokerVerified = false;
-        acc.verificationStatus = 'mismatch';
-        acc.verificationError = `Broker data mismatch on #${cleanLogin}: ${reasons.join(', ')}.`;
-        acc.terminalOnline = false;
-        acc.status = 'error';
-
-        addLog({
-          robotId: 'SYSTEM',
-          level: 'error',
-          title: `Broker Verification Failed (#${cleanLogin})`,
-          message: acc.verificationError,
-        });
-        stopAllRobotsIfNoVerifiedAccount('Stopped robots after broker account verification mismatch.');
-
-        return res.status(403).json({
-          success: false,
-          verified: false,
-          error: acc.verificationError,
-        });
-      }
-
-      const wasOfflineOrUnverified = !acc.terminalOnline || !acc.brokerVerified;
-      acc.broker = cleanBroker;
-      acc.server = cleanServer;
-      if (currency) acc.currency = currency;
-      acc.accountType = normalizedType;
-      acc.balance = numBalance;
-      acc.equity = numEquity;
-      if (margin !== undefined) acc.margin = Number(margin) || 0;
-      if (freeMargin !== undefined) acc.freeMargin = Number(freeMargin) || 0;
-      if (profit !== undefined) acc.profit = Number(profit) || 0;
-      if (leverage !== undefined) acc.leverage = Number(leverage) || acc.leverage;
-      acc.marginLevel = acc.margin > 0 ? Number(((acc.equity / acc.margin) * 100).toFixed(2)) : 0;
-      acc.lastHeartbeat = new Date().toISOString();
-      acc.terminalOnline = true;
-      acc.brokerVerified = true;
-      acc.verificationStatus = 'verified';
-      acc.verificationError = undefined;
-      acc.status = 'connected';
-
-      if (wasOfflineOrUnverified) {
-        addLog({
-          robotId: 'SYSTEM',
-          level: 'info',
-          title: `MT5 Terminal Verified & Online (#${cleanLogin})`,
-          message: `Verified real ${acc.accountType} balance: ${acc.balance} ${acc.currency} | Equity: ${acc.equity} ${acc.currency}.`,
-        });
-      }
-    }
-
-    // Replace open positions for this account with the real snapshot from MT5
-    if (Array.isArray(positions)) {
-      const otherAccountPositions = openPositions.filter(p => p.accountId !== acc!.id);
-      const syncedPositions: Position[] = positions.map((p: any) => ({
-        ticket: Number(p.ticket),
-        accountId: acc!.id,
-        accountType: acc!.accountType,
-        symbol: String(p.symbol),
-        type: p.type === 'SELL' ? 'SELL' : 'BUY',
-        lots: Number(p.lots),
-        openPrice: Number(p.openPrice),
-        currentPrice: Number(p.currentPrice),
-        sl: Number(p.sl) || 0,
-        tp: Number(p.tp) || 0,
-        profit: Number(p.profit) || 0,
-        swap: Number(p.swap) || 0,
-        openTime: p.openTime || new Date().toISOString(),
-        robotId: p.robotId || 'crt_ai',
-        magicNumber: Number(p.magicNumber) || 888101,
-        comment: p.comment || '',
-        pips: Number(p.pips) || 0,
-      }));
-      openPositions = [...otherAccountPositions, ...syncedPositions];
-    }
-
-    // Sync real MarketWatch symbols & quotes from the connected broker
-    if (Array.isArray(symbols) && symbols.length > 0) {
-      brokerSymbols = symbols.map((s: any) => ({
-        symbol: String(s.symbol),
-        displayName: String(s.symbol),
-        category: s.symbol.includes('BTC') || s.symbol.includes('ETH')
-          ? 'Crypto'
-          : s.symbol.includes('XAU') || s.symbol.includes('XAG')
-            ? 'Metals'
-            : s.symbol.includes('US30') || s.symbol.includes('NAS') || s.symbol.includes('GER') || s.symbol.includes('SPX')
-              ? 'Indices'
-              : s.symbol.toLowerCase().includes('vol') || s.symbol.toLowerCase().includes('crash') || s.symbol.toLowerCase().includes('boom')
-                ? 'Synthetics'
-                : 'Forex',
-        digits: Number(s.digits) || 5,
-        pointSize: Number(s.pointSize) || 0.00001,
-        minLot: Number(s.minLot) || 0.01,
-        maxLot: Number(s.maxLot) || 100,
-        lotStep: Number(s.lotStep) || 0.01,
-        bid: s.bid !== undefined ? Number(s.bid) : null,
-        ask: s.ask !== undefined ? Number(s.ask) : null,
-        spread: s.spread !== undefined ? Number(s.spread) : null,
-        enabled: true,
-        fromBroker: true,
-      }));
-    }
-
-    // Record any real closed deals reported by MT5
-    if (Array.isArray(closedDeals) && closedDeals.length > 0) {
-      for (const deal of closedDeals) {
-        if (!tradeHistory.some(t => t.ticket === Number(deal.ticket))) {
-          const rec: TradeRecord = {
-            ticket: Number(deal.ticket),
-            accountId: acc.id,
-            accountType: acc.accountType,
-            symbol: String(deal.symbol),
-            type: deal.type === 'SELL' ? 'SELL' : 'BUY',
-            lots: Number(deal.lots),
-            openPrice: Number(deal.openPrice),
-            closePrice: Number(deal.closePrice),
-            sl: Number(deal.sl) || 0,
-            tp: Number(deal.tp) || 0,
-            profit: Number(deal.profit) || 0,
-            pips: Number(deal.pips) || 0,
-            openTime: deal.openTime || new Date().toISOString(),
-            closeTime: deal.closeTime || new Date().toISOString(),
-            robotId: deal.robotId || 'crt_ai',
-            exitReason: deal.exitReason || 'MANUAL',
-          };
-          tradeHistory.unshift(rec);
-          if (rec.profit >= 0) riskSettings.todayProfit = Number((riskSettings.todayProfit + rec.profit).toFixed(2));
-          else riskSettings.todayLoss = Number((riskSettings.todayLoss + Math.abs(rec.profit)).toFixed(2));
-          riskSettings.todayTrades += 1;
-        }
-      }
-      recomputeRobotPerformance(userProfile.activeTradingMode);
-    }
-
-    res.json({ success: true, timestamp: new Date().toISOString() });
-  });
-
-  app.get('/api/mt5/bridge/poll-commands', (req: Request, res: Response) => {
-    const login = req.query.login ? String(req.query.login) : undefined;
-    const idx = login
-      ? pendingBridgeCommands.findIndex(c => !c.login || c.login === login)
-      : 0;
-
-    if (idx >= 0 && pendingBridgeCommands[idx]) {
-      const [nextCmd] = pendingBridgeCommands.splice(idx, 1);
-      res.json(nextCmd);
-    } else {
-      res.json({ command: 'NONE' });
-    }
-  });
-
-  app.post('/api/mt5/bridge/report-execution', (req: Request, res: Response) => {
-    const { login, command, success, retcode, message } = req.body;
-    addLog({
-      robotId: 'SYSTEM',
-      level: success ? 'execution' : 'error',
-      title: `MT5 Execution: ${command}${login ? ` (#${login})` : ''}`,
-      message: `Retcode: ${retcode} | Status: ${success ? 'EXECUTED' : 'REJECTED'} | ${message || ''}`
-    });
-    res.json({ success: true });
-  });
-
   // ==================== AI CHART SCANNER (Gemini Vision) ====================
   app.post('/api/ai/chart-scanner', async (req: Request, res: Response) => {
     try {
@@ -1128,14 +1218,14 @@ async function startServer() {
       if (!apiKey) {
         return res.status(400).json({
           success: false,
-          error: 'GEMINI_API_KEY is not configured. Add your Gemini API key in Secrets to run live chart analysis.'
+          error: 'GEMINI_API_KEY is not configured. Add your Gemini API key in Secrets to run live chart analysis.',
         });
       }
 
       if (!imageBase64) {
         return res.status(400).json({
           success: false,
-          error: 'Please upload a candlestick chart screenshot to analyze.'
+          error: 'Please upload a candlestick chart screenshot to analyze.',
         });
       }
 
@@ -1176,14 +1266,14 @@ Return a clean JSON object with:
           {
             inlineData: {
               mimeType,
-              data: cleanBase64
-            }
+              data: cleanBase64,
+            },
           },
-          prompt
+          prompt,
         ],
         config: {
           responseMimeType: 'application/json',
-        }
+        },
       });
 
       const responseText = response.text || '{}';
@@ -1193,10 +1283,12 @@ Return a clean JSON object with:
       console.error('Error analyzing chart with Gemini:', err);
       res.status(500).json({
         success: false,
-        error: err?.message || 'Failed to analyze chart image.'
+        error: err?.message || 'Failed to analyze chart image.',
       });
     }
   });
+
+  const httpServer = http.createServer(app);
 
   // ==================== VITE MIDDLEWARE / STATIC ====================
   if (process.env.NODE_ENV === 'production') {
@@ -1205,15 +1297,21 @@ Return a clean JSON object with:
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });
   } else {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        ...(hmrDisabled ? { hmr: false } : {}),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[SPECTRE AI] Full-stack engine running on http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`[SPECTRE AI] Full-stack cloud engine running on http://0.0.0.0:${PORT}`);
   });
 }
 

@@ -6,24 +6,16 @@ import {
   ChevronRight, 
   Droplet, 
   Check, 
-  ShieldAlert, 
-  ShieldCheck, 
-  Bell, 
-  Key, 
-  User, 
-  Sliders, 
+  Shield, 
   LogOut, 
   RefreshCw,
-  Sparkles,
-  Zap,
-  Info
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallBanner.tsx';
 
 export const SettingsView: React.FC = () => {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const {
     user,
-    updateUser,
     themeSettings,
     setAccentTheme,
     setThemeBrightness,
@@ -31,6 +23,8 @@ export const SettingsView: React.FC = () => {
     riskSettings,
     updateRiskSettings,
     resetDailyRisk,
+    publicConfig,
+    setActiveTab,
     showToast
   } = useTrading();
 
@@ -45,10 +39,10 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="pb-28 pt-2 max-w-xl mx-auto px-4">
-      {/* 1. CHART SCANNER BANNER (Direct match to Reference Image 4) */}
+      {/* 1. CHART SCANNER BANNER */}
       <div 
         onClick={() => setIsChartScannerModalOpen(true)}
-        className="cyber-panel-accent rounded-3xl p-4 mb-6 cursor-pointer hover:border-[var(--accent-color)] transition-all flex items-center justify-between group shadow-xl"
+        className="cyber-panel-accent rounded-3xl p-4 mb-4 cursor-pointer hover:border-[var(--accent-color)] transition-all flex items-center justify-between group shadow-xl"
       >
         <div className="flex items-center gap-3.5">
           <div className="w-12 h-12 rounded-2xl bg-black border border-[var(--accent-color)] glow-accent-subtle flex items-center justify-center text-[var(--accent-color)] group-hover:scale-105 transition-transform">
@@ -65,6 +59,38 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
         <ChevronRight className="w-5 h-5 text-zinc-400 group-hover:text-white group-hover:translate-x-1 transition-all" />
+      </div>
+
+      {/* ADMIN CLOUD API & APK CONSOLE ENTRY */}
+      <div
+        onClick={() => setActiveTab('admin')}
+        className="cyber-panel rounded-3xl p-4 mb-6 cursor-pointer hover:border-[var(--accent-color)] transition-all flex items-center justify-between group"
+      >
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-black border border-white/15 group-hover:border-[var(--accent-color)] flex items-center justify-center text-[var(--accent-color)] transition-colors">
+            <Shield className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-sm font-black uppercase tracking-tight text-white flex items-center gap-2">
+              Admin API &amp; APK Console
+              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-zinc-800 text-emerald-400">
+                {publicConfig.provider.toUpperCase()}
+              </span>
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Switch TickerAll / MetaApi / Custom API &amp; set GitHub APK link
+            </p>
+          </div>
+        </div>
+        <ChevronRight className="w-5 h-5 text-zinc-400 group-hover:text-white group-hover:translate-x-1 transition-all" />
+      </div>
+
+      {/* MOBILE APP INSTALLATION & APK DOWNLOAD */}
+      <div className="mb-6">
+        <h3 className="text-xs uppercase font-extrabold tracking-widest text-zinc-400 mb-2 px-1">
+          Mobile App &amp; APK Install
+        </h3>
+        <PWAInstallButton variant="card" />
       </div>
 
       {/* 2. CUSTOM ACCENT SECTION (Direct match to Reference Image 4) */}

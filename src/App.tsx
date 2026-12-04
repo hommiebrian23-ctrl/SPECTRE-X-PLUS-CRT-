@@ -12,16 +12,18 @@ import { RobotsView } from './components/RobotsView.tsx';
 import { MetatraderView } from './components/MetatraderView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
+import { AdminView } from './components/AdminView.tsx';
 
-// Modals
+// Modals & Popups
 import { SymbolSelectorModal } from './components/Modals/SymbolSelectorModal.tsx';
 import { RobotSettingsModal } from './components/Modals/RobotSettingsModal.tsx';
 import { AddAccountModal } from './components/Modals/AddAccountModal.tsx';
 import { ChartScannerModal } from './components/Modals/ChartScannerModal.tsx';
-import { EASetupModal } from './components/Modals/EASetupModal.tsx';
 import { ModifyPositionModal } from './components/Modals/ModifyPositionModal.tsx';
 import { LiveTradingWarningModal } from './components/Modals/LiveTradingWarningModal.tsx';
 import { DeleteRobotConfirmModal } from './components/Modals/DeleteRobotConfirmModal.tsx';
+import { ApkDownloadPopup } from './components/ApkDownloadPopup.tsx';
+import { OfflineIndicator } from './components/PWAInstallBanner.tsx';
 
 const AppContent: React.FC = () => {
   const { activeTab, toastMessage } = useTrading();
@@ -38,20 +40,22 @@ const AppContent: React.FC = () => {
         {activeTab === 'metatrader' && <MetatraderView />}
         {activeTab === 'reports' && <ReportsView />}
         {activeTab === 'settings' && <SettingsView />}
+        {activeTab === 'admin' && <AdminView />}
       </main>
 
       {/* Bottom Capsule Navigation */}
       <BottomNav />
 
-      {/* All Modal Dialogs */}
+      {/* All Modal Dialogs & Mobile APK Popup */}
       <SymbolSelectorModal />
       <RobotSettingsModal />
       <AddAccountModal />
       <ChartScannerModal />
-      <EASetupModal />
       <ModifyPositionModal />
       <LiveTradingWarningModal />
       <DeleteRobotConfirmModal />
+      <ApkDownloadPopup />
+      <OfflineIndicator />
 
       {/* Global Toast Alert */}
       {toastMessage && (

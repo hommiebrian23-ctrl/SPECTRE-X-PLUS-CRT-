@@ -27,12 +27,13 @@ export const HomeDashboard: React.FC = () => {
     setIsSymbolModalOpen,
     setIsDeleteRobotModalOpen,
     setIsAddAccountModalOpen,
-    setIsEASetupModalOpen,
     openRobotSettings,
     riskSettings,
     positions,
     logs,
     setActiveTab,
+    publicConfig,
+    syncProviderAccounts,
   } = useTrading();
 
   const verifiedAccount =
@@ -182,21 +183,27 @@ export const HomeDashboard: React.FC = () => {
                   {startError ? 'Start Blocked · Broker Verification Required' : 'Connect & Verify Demo or Live Broker Account'}
                 </p>
                 <p className="text-[11px] opacity-85 mt-0.5">
-                  {startError || 'Robots stay STOPPED until your real Demo or Live MT5 broker details are connected and verified via live MT5 EA telemetry.'}
+                  {startError || `Robots stay STOPPED until a real Demo or Live broker account is fetched and verified via ${publicConfig.providerLabel}.`}
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
-                  onClick={() => setIsAddAccountModalOpen(true)}
+                  onClick={() => syncProviderAccounts()}
                   className="px-3 py-1 rounded-lg bg-[var(--accent-color)] text-white font-bold text-[10px] uppercase"
                 >
-                  Connect MT5 Account
+                  Sync {publicConfig.providerLabel}
                 </button>
                 <button
-                  onClick={() => setIsEASetupModalOpen(true)}
+                  onClick={() => setIsAddAccountModalOpen(true)}
                   className="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-[10px] uppercase"
                 >
-                  EA Bridge Setup
+                  Connect Account
+                </button>
+                <button
+                  onClick={() => setActiveTab('admin')}
+                  className="px-3 py-1 rounded-lg bg-zinc-900 border border-white/10 hover:border-[var(--accent-color)] text-zinc-200 font-semibold text-[10px] uppercase"
+                >
+                  Admin API Config
                 </button>
               </div>
             </div>
@@ -242,7 +249,7 @@ export const HomeDashboard: React.FC = () => {
           <span className={`text-[10px] font-mono ${activeAccount && activeAccount.profit < 0 ? 'text-red-400' : 'text-emerald-400'}`}>
             {activeAccount && activeAccount.terminalOnline
               ? `${activeAccount.profit >= 0 ? '+' : ''}${activeAccount.profit.toFixed(2)} Floating`
-              : 'Awaiting MT5 EA'}
+              : `Awaiting ${publicConfig.providerLabel}`}
           </span>
         </div>
 

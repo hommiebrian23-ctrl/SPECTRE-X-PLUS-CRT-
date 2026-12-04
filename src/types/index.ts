@@ -27,11 +27,55 @@ export interface ThemeSettings {
   glow: string;
 }
 
+export type BrokerApiProvider = 'tickerall' | 'metaapi' | 'custom';
+
+export interface BrokerApiConfig {
+  provider: BrokerApiProvider;
+  providerLabel: string;
+  dashboardUrl: string;
+  baseUrl: string;
+  clientApiUrl?: string;
+  accountsEndpoint: string;
+  sessionsEndpoint: string;
+  positionsEndpoint: string;
+  ordersEndpoint: string;
+  authHeaderName: string;
+  authPrefix: string;
+  hasApiKey: boolean;
+  maskedApiKey?: string;
+  demoOnlyTesting: boolean;
+  lastSyncAt?: string;
+  lastSyncStatus?: 'idle' | 'ok' | 'error';
+  lastSyncMessage?: string;
+}
+
+export interface MobileReleaseConfig {
+  apkDownloadUrl: string;
+  githubRepoUrl: string;
+  apkVersion: string;
+  apkPopupEnabled: boolean;
+  releaseNotes: string;
+}
+
+export interface PublicAppConfig {
+  provider: BrokerApiProvider;
+  providerLabel: string;
+  dashboardUrl: string;
+  hasApiKey: boolean;
+  demoOnlyTesting: boolean;
+  lastSyncAt?: string;
+  lastSyncStatus?: 'idle' | 'ok' | 'error';
+  lastSyncMessage?: string;
+  mobileRelease: MobileReleaseConfig;
+}
+
 export type AccountStatus = 'connected' | 'disconnected' | 'connecting' | 'error';
 export type AccountType = 'DEMO' | 'LIVE';
 
 export interface MT5Account {
   id: string;
+  externalAccountId?: string;
+  provider?: BrokerApiProvider;
   name: string;
   broker: string;
   login: string;
@@ -53,7 +97,6 @@ export interface MT5Account {
   brokerVerified?: boolean;
   verificationStatus?: 'unverified' | 'verified' | 'mismatch';
   verificationError?: string;
-  ipAddress?: string;
 }
 
 export type RobotId = 'crt_ai' | 'straddle_ai' | 'ema_ai';
@@ -72,7 +115,7 @@ export interface RobotSettings {
   trailingStopDistancePoints: number;
   partialProfitPercent: number;
   tradeDirection: 'both' | 'buy_only' | 'sell_only';
-  
+
   // CRT AI specific
   crtTimeframe?: '4H' | '1H';
   crtEntryTimeframe?: 'M15' | 'M5' | 'M1';
@@ -89,11 +132,11 @@ export interface RobotSettings {
   maxSpreadPoints?: number;
 
   // EMA Trend Scalper specific
-  emaFast?: number; // 9
-  emaMedium?: number; // 21
-  emaSlow?: number; // 50
-  rsiPeriod?: number; // 14
-  rsiThreshold?: number; // 50
+  emaFast?: number;
+  emaMedium?: number;
+  emaSlow?: number;
+  rsiPeriod?: number;
+  rsiThreshold?: number;
   atrFilterEnabled?: boolean;
   htfTrendFilter?: boolean;
 }
@@ -152,6 +195,7 @@ export interface RiskManagementSettings {
 
 export interface Position {
   ticket: number;
+  externalPositionId?: string;
   accountId?: string;
   accountType?: AccountType;
   symbol: string;
@@ -226,16 +270,4 @@ export interface MarketSymbol {
   spread: number | null;
   enabled: boolean;
   fromBroker?: boolean;
-}
-
-export interface BridgeCommand {
-  id: string;
-  accountId: string;
-  login?: string;
-  command: 'OPEN_TRADE' | 'CLOSE_TRADE' | 'MODIFY_POSITION' | 'CLOSE_ALL' | 'CANCEL_PENDING' | 'EMERGENCY_HALT' | 'SYNC_STRATEGIES';
-  params: any;
-  status: 'PENDING' | 'SENT' | 'EXECUTED' | 'FAILED';
-  createdAt: string;
-  executedAt?: string;
-  result?: any;
 }
