@@ -86,7 +86,13 @@ jobs:
               "alias": "spectre"
             },
             "orientation": "portrait",
-            "fallbackType": "customtabs"
+            "fallbackType": "customtabs",
+            "splashScreenFadeOutDuration": 300,
+            "enableSiteSettingsShortcut": true,
+            "isChromeOSOnly": false,
+            "isMetaQuest": false,
+            "minSdkVersion": 21,
+            "generatorApp": "bubblewrap-cli"
           }
           EOF
 
@@ -99,6 +105,7 @@ jobs:
             -dname "CN=SPECTRE AI, OU=Trading, O=SPECTRE, L=London, ST=LDN, C=GB"
 
           bubblewrap update --skipVersionUpgrade --manifest=./twa-manifest.json
+          sed -i 's/splashScreenFadeOutDuration: *,/splashScreenFadeOutDuration: 300,/g' app/build.gradle
 
           chmod +x ./gradlew && ./gradlew assembleRelease
 
