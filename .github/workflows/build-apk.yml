@@ -39,7 +39,7 @@ jobs:
 
       - name: Build Web App (Verify PWA Manifest & Icons)
         run: |
-          npm ci
+          npm install
           npm run build
 
       - name: Install Bubblewrap CLI (Android TWA APK Packager)
