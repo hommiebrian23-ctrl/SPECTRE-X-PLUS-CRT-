@@ -17,6 +17,7 @@ import { AdminView } from './components/AdminView.tsx';
 // Modals & Popups
 import { SymbolSelectorModal } from './components/Modals/SymbolSelectorModal.tsx';
 import { RobotSettingsModal } from './components/Modals/RobotSettingsModal.tsx';
+import { BacktestModal } from './components/Modals/BacktestModal.tsx';
 import { AddAccountModal } from './components/Modals/AddAccountModal.tsx';
 import { ChartScannerModal } from './components/Modals/ChartScannerModal.tsx';
 import { ModifyPositionModal } from './components/Modals/ModifyPositionModal.tsx';
@@ -49,6 +50,7 @@ const AppContent: React.FC = () => {
       {/* All Modal Dialogs & Mobile APK Popup */}
       <SymbolSelectorModal />
       <RobotSettingsModal />
+      <BacktestModal />
       <AddAccountModal />
       <ChartScannerModal />
       <ModifyPositionModal />

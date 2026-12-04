@@ -105,7 +105,9 @@ interface TradingContextType {
   startError: string | null;
   clearStartError: () => void;
   updateRobotSettings: (id: RobotId, settings: any) => Promise<void>;
+  updateRobotLotSize: (id: RobotId, fixedLot: number, switchToFixed?: boolean) => Promise<void>;
   updateRobotSymbols: (id: RobotId, symbols: string[]) => Promise<void>;
+  evaluateRobotNow: (id: RobotId) => Promise<void>;
   deleteRobot: (id: RobotId) => void;
 
   positions: Position[];
@@ -123,6 +125,9 @@ interface TradingContextType {
   clearAlertCount: () => void;
 
   symbols: MarketSymbol[];
+  isResyncingSymbols: boolean;
+  resyncSymbols: () => Promise<{ success: boolean; syncedCount: number; notSyncedCount: number; message: string }>;
+  addCustomSymbol: (symbolName: string) => Promise<{ ok: boolean; symbol?: MarketSymbol; error?: string }>;
   toggleSymbolEnabled: (symbolName: string) => void;
 
   isSymbolModalOpen: boolean;
@@ -131,6 +136,10 @@ interface TradingContextType {
   setIsRobotSettingsModalOpen: (open: boolean) => void;
   editingRobotId: RobotId | null;
   openRobotSettings: (id: RobotId) => void;
+  isBacktestModalOpen: boolean;
+  setIsBacktestModalOpen: (open: boolean) => void;
+  backtestingRobotId: RobotId | null;
+  openRobotBacktest: (id: RobotId) => void;
   isAddAccountModalOpen: boolean;
   setIsAddAccountModalOpen: (open: boolean) => void;
   isChartScannerModalOpen: boolean;
@@ -147,6 +156,32 @@ interface TradingContextType {
   refreshAllData: () => Promise<void>;
   toastMessage: string | null;
   showToast: (msg: string) => void;
+}
+
+const ROBOT_SETTINGS_STORAGE_KEY = 'spectre_robot_settings_v1';
+
+function readPersistedRobotSettings(): Record<string, any> {
+  try {
+    const raw = localStorage.getItem(ROBOT_SETTINGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedRobotSettings(robotId: RobotId, settings: any): void {
+  try {
+    const current = readPersistedRobotSettings();
+    current[robotId] = {
+      ...(current[robotId] || {}),
+      ...settings,
+    };
+    localStorage.setItem(ROBOT_SETTINGS_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
 }
 
 const TradingContext = createContext<TradingContextType | undefined>(undefined);
@@ -178,6 +213,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [logs, setLogs] = useState<RobotLogEntry[]>([]);
   const [unreadAlertCount, setUnreadAlertCount] = useState<number>(0);
   const [symbols, setSymbols] = useState<MarketSymbol[]>(DEFAULT_SYMBOL_TEMPLATES);
+  const [isResyncingSymbols, setIsResyncingSymbols] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -204,12 +240,15 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [isSymbolModalOpen, setIsSymbolModalOpen] = useState(false);
   const [isRobotSettingsModalOpen, setIsRobotSettingsModalOpen] = useState(false);
   const [editingRobotId, setEditingRobotId] = useState<RobotId | null>(null);
+  const [isBacktestModalOpen, setIsBacktestModalOpen] = useState(false);
+  const [backtestingRobotId, setBacktestingRobotId] = useState<RobotId | null>(null);
   const [isAddAccountModalOpen, setIsAddAccountModalOpen] = useState(false);
   const [isChartScannerModalOpen, setIsChartScannerModalOpen] = useState(false);
   const [isLiveWarningModalOpen, setIsLiveWarningModalOpen] = useState(false);
   const [isDeleteRobotModalOpen, setIsDeleteRobotModalOpen] = useState(false);
   const [isApkPopupOpen, setIsApkPopupOpen] = useState(false);
   const [positionToModify, setPositionToModify] = useState<Position | null>(null);
+  const hydratedSettingsRef = React.useRef(false);
 
   const themeSettings: ThemeSettings = {
     mode: themeMode,
@@ -263,16 +302,7 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
 
   const mergeSymbols = (brokerSyms: MarketSymbol[]) => {
     if (!Array.isArray(brokerSyms) || brokerSyms.length === 0) return;
-    setSymbols(() => {
-      const byName = new Map<string, MarketSymbol>();
-      for (const s of DEFAULT_SYMBOL_TEMPLATES) {
-        byName.set(s.symbol, s);
-      }
-      for (const bs of brokerSyms) {
-        byName.set(bs.symbol, bs);
-      }
-      return Array.from(byName.values());
-    });
+    setSymbols(brokerSyms);
   };
 
   const syncAccountSelection = (accs: MT5Account[], currentMode?: 'DEMO' | 'LIVE') => {
@@ -326,7 +356,38 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
           setStartError(null);
         }
       }
-      if (rRes?.success) setRobots(rRes.robots);
+      if (rRes?.success) {
+        let loadedRobots: TradingRobot[] = rRes.robots;
+        if (!hydratedSettingsRef.current) {
+          hydratedSettingsRef.current = true;
+          const persisted = readPersistedRobotSettings();
+          const updates = Object.entries(persisted) as Array<[RobotId, any]>;
+          if (updates.length > 0) {
+            const updatedList = await Promise.all(
+              loadedRobots.map(async (robot) => {
+                const saved = persisted[robot.id];
+                if (!saved || typeof saved !== 'object') return robot;
+                try {
+                  const putRes = await fetch(`/api/mt5/robots/${robot.id}/settings`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ settings: saved }),
+                  });
+                  const putJson = await putRes.json().catch(() => null);
+                  if (putJson?.success && putJson.robot) {
+                    return putJson.robot as TradingRobot;
+                  }
+                } catch {
+                  // Keep server default on network failure
+                }
+                return { ...robot, settings: { ...robot.settings, ...saved } };
+              })
+            );
+            loadedRobots = updatedList;
+          }
+        }
+        setRobots(loadedRobots);
+      }
       if (pRes?.success) setPositions(pRes.positions);
       if (repRes?.success) setTradeHistory(repRes.history);
       if (lRes?.success) setLogs(lRes.logs);
@@ -616,6 +677,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
   const updateRobotSettings = async (id: RobotId, settings: any) => {
+    writePersistedRobotSettings(id, settings);
+    setRobots(prev =>
+      prev.map(r => (r.id === id ? { ...r, settings: { ...r.settings, ...settings } } : r))
+    );
     try {
       const res = await fetch(`/api/mt5/robots/${id}/settings`, {
         method: 'PUT',
@@ -623,12 +688,49 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         body: JSON.stringify({ settings }),
       });
       const d = await res.json();
-      if (d.success) {
+      if (d.success && d.robot) {
+        writePersistedRobotSettings(id, d.robot.settings);
         setRobots(prev => prev.map(r => (r.id === id ? d.robot : r)));
-        showToast(`Strategy parameters saved for ${publicConfig.providerLabel}`);
+        showToast(`Strategy & lot settings saved for ${d.robot.displayName}`);
       }
     } catch {
-      showToast('Failed to save settings');
+      showToast('Failed to sync settings to server');
+    }
+  };
+
+  const updateRobotLotSize = async (id: RobotId, fixedLot: number, switchToFixed = true) => {
+    const clamped = Number(Math.min(100, Math.max(0.01, Number(fixedLot) || 0.01)).toFixed(2));
+    const patch = switchToFixed ? { fixedLot: clamped, lotType: 'fixed' as const } : { fixedLot: clamped };
+    writePersistedRobotSettings(id, patch);
+    setRobots(prev =>
+      prev.map(r => (r.id === id ? { ...r, settings: { ...r.settings, ...patch } } : r))
+    );
+    try {
+      const res = await fetch(`/api/mt5/robots/${id}/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: patch }),
+      });
+      const d = await res.json();
+      if (d.success && d.robot) {
+        writePersistedRobotSettings(id, d.robot.settings);
+        setRobots(prev => prev.map(r => (r.id === id ? d.robot : r)));
+      }
+    } catch {
+      // Optimistic state and localStorage already saved
+    }
+  };
+
+  const evaluateRobotNow = async (id: RobotId) => {
+    try {
+      const res = await fetch(`/api/mt5/robots/${id}/evaluate`, { method: 'POST' });
+      const d = await res.json();
+      if (d.success) {
+        if (Array.isArray(d.logs)) setLogs(d.logs);
+        showToast('Strategy scan completed — check Live Execution Console');
+      }
+    } catch {
+      showToast('Unable to run strategy scan');
     }
   };
 
@@ -738,6 +840,65 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
   };
 
+  const resyncSymbols = async (): Promise<{
+    success: boolean;
+    syncedCount: number;
+    notSyncedCount: number;
+    message: string;
+  }> => {
+    setIsResyncingSymbols(true);
+    try {
+      const res = await fetch('/api/mt5/symbols/resync', { method: 'POST' });
+      const d = await res.json();
+      if (d.success && Array.isArray(d.symbols)) {
+        mergeSymbols(d.symbols);
+        const msg = d.message || `Resynced: ${d.syncedCount} Synced / Good`;
+        showToast(msg);
+        return {
+          success: true,
+          syncedCount: d.syncedCount ?? 0,
+          notSyncedCount: d.notSyncedCount ?? 0,
+          message: msg,
+        };
+      }
+      const errMsg = d.error || 'Failed to resync symbols';
+      showToast(errMsg);
+      return { success: false, syncedCount: 0, notSyncedCount: symbols.length, message: errMsg };
+    } catch {
+      const errMsg = 'Network error while resyncing symbols';
+      showToast(errMsg);
+      return { success: false, syncedCount: 0, notSyncedCount: symbols.length, message: errMsg };
+    } finally {
+      setIsResyncingSymbols(false);
+    }
+  };
+
+  const addCustomSymbol = async (
+    symbolName: string
+  ): Promise<{ ok: boolean; symbol?: MarketSymbol; error?: string }> => {
+    try {
+      const res = await fetch('/api/mt5/symbols/custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: symbolName }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.success) {
+        if (Array.isArray(d.symbols)) mergeSymbols(d.symbols);
+        const added: MarketSymbol | undefined = d.symbol;
+        showToast(
+          added?.syncStatus === 'synced'
+            ? `${added.symbol} synced (${added.bid})`
+            : `${symbolName} added (${added?.syncReason || 'Not synced'})`
+        );
+        return { ok: true, symbol: added };
+      }
+      return { ok: false, error: d.error || 'Invalid symbol name' };
+    } catch {
+      return { ok: false, error: 'Unable to reach server to add symbol' };
+    }
+  };
+
   const toggleSymbolEnabled = (symbolName: string) => {
     setSymbols(prev => prev.map(s => (s.symbol === symbolName ? { ...s, enabled: !s.enabled } : s)));
   };
@@ -745,6 +906,11 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const openRobotSettings = (id: RobotId) => {
     setEditingRobotId(id);
     setIsRobotSettingsModalOpen(true);
+  };
+
+  const openRobotBacktest = (id: RobotId) => {
+    setBacktestingRobotId(id);
+    setIsBacktestModalOpen(true);
   };
 
   const clearAlertCount = () => {
@@ -826,7 +992,9 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         startError,
         clearStartError,
         updateRobotSettings,
+        updateRobotLotSize,
         updateRobotSymbols,
+        evaluateRobotNow,
         deleteRobot,
         positions,
         tradeHistory,
@@ -840,6 +1008,9 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         unreadAlertCount,
         clearAlertCount,
         symbols,
+        isResyncingSymbols,
+        resyncSymbols,
+        addCustomSymbol,
         toggleSymbolEnabled,
         isSymbolModalOpen,
         setIsSymbolModalOpen,
@@ -847,6 +1018,10 @@ export const TradingProvider: React.FC<{ children: ReactNode }> = ({ children })
         setIsRobotSettingsModalOpen,
         editingRobotId,
         openRobotSettings,
+        isBacktestModalOpen,
+        setIsBacktestModalOpen,
+        backtestingRobotId,
+        openRobotBacktest,
         isAddAccountModalOpen,
         setIsAddAccountModalOpen,
         isChartScannerModalOpen,

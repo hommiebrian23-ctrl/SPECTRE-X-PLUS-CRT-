@@ -1,17 +1,19 @@
 import React from 'react';
 import { useTrading } from '../context/TradingContext.tsx';
-import { 
-  Trash2, 
-  Play, 
+import { LotSizeControl } from './LotSizeControl.tsx';
+import {
+  Trash2,
+  Play,
   Square,
-  TrendingUp, 
-  Plus, 
-  Terminal, 
+  TrendingUp,
+  Plus,
+  Terminal,
   ChevronRight,
   Sliders,
   Radio,
   ShieldAlert,
   ShieldCheck,
+  FlaskConical,
 } from 'lucide-react';
 
 export const HomeDashboard: React.FC = () => {
@@ -28,6 +30,8 @@ export const HomeDashboard: React.FC = () => {
     setIsDeleteRobotModalOpen,
     setIsAddAccountModalOpen,
     openRobotSettings,
+    openRobotBacktest,
+    updateRobotLotSize,
     riskSettings,
     positions,
     logs,
@@ -49,7 +53,7 @@ export const HomeDashboard: React.FC = () => {
   return (
     <div className="relative pb-24 pt-2 max-w-xl mx-auto px-4">
       {/* Background radial glow */}
-      <div 
+      <div
         className="absolute top-12 left-1/2 -translate-x-1/2 w-80 h-80 rounded-full blur-[100px] pointer-events-none -z-10 opacity-15 dark:opacity-40 transition-colors duration-500"
         style={{ backgroundColor: 'var(--accent-color)' }}
       />
@@ -58,7 +62,7 @@ export const HomeDashboard: React.FC = () => {
       <div className="flex flex-col items-center text-center mt-2 mb-6">
         <div className="relative group cursor-pointer" onClick={() => openRobotSettings(selectedRobot.id)}>
           {/* Outer Pulsating Ring */}
-          <div 
+          <div
             className={`absolute -inset-1.5 rounded-full blur-md transition-all duration-700 ${
               isRobotRunning ? 'opacity-45 dark:opacity-75 animate-pulse' : 'opacity-15 dark:opacity-25'
             }`}
@@ -107,7 +111,7 @@ export const HomeDashboard: React.FC = () => {
             </span>
 
             <span className="text-[10px] font-mono text-slate-500 dark:text-zinc-400 mt-1.5">
-              {selectedRobot.assignedSymbols.length} Symbols · {selectedRobot.settings.lotType === 'fixed' ? `${selectedRobot.settings.fixedLot} Lot` : `${selectedRobot.settings.riskPercent}% Risk`}
+              {selectedRobot.assignedSymbols.length} Symbols · {selectedRobot.settings.lotType === 'fixed' ? `${Number(selectedRobot.settings.fixedLot).toFixed(2)} Lot` : `${selectedRobot.settings.riskPercent}% Risk`}
             </span>
           </div>
         </div>
@@ -140,7 +144,7 @@ export const HomeDashboard: React.FC = () => {
           onClick={() => toggleRobotStatus(selectedRobot.id, isRobotRunning ? 'stopped' : 'running')}
           className="group flex flex-col items-center justify-center gap-1 w-24 py-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-white/5 active:scale-95 transition-all"
         >
-          <div 
+          <div
             className={`w-14 h-14 rounded-full flex items-center justify-center text-white shadow-xl dark:shadow-2xl group-hover:scale-105 transition-transform ${
               isRobotRunning ? 'bg-emerald-500 shadow-[0_0_24px_rgba(16,185,129,0.45)]' : 'bg-[var(--accent-color)] glow-accent'
             }`}
@@ -166,6 +170,32 @@ export const HomeDashboard: React.FC = () => {
           </div>
           <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#0F172A] dark:text-white">SYMBOLS</span>
         </button>
+      </div>
+
+      {/* Quick Lot Size & Backtest Strip for Active Robot */}
+      <div className="bg-white dark:bg-[#0e1017]/90 border border-[#E2E8F0] dark:border-white/10 rounded-2xl p-3.5 mb-5 shadow-sm dark:shadow-none">
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+          <div className="flex-1">
+            <LotSizeControl
+              compact
+              value={selectedRobot.settings.fixedLot}
+              lotType={selectedRobot.settings.lotType}
+              riskPercent={selectedRobot.settings.riskPercent}
+              label={`${selectedRobot.displayName} · Lot Size`}
+              onChange={(nextLot) => {
+                void updateRobotLotSize(selectedRobot.id, nextLot, true);
+              }}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => openRobotBacktest(selectedRobot.id)}
+            className="sm:w-36 py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-zinc-900 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-[#0F172A] dark:text-white font-bold text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors shrink-0"
+          >
+            <FlaskConical className="w-4 h-4 text-[var(--accent-color)]" />
+            Backtest
+          </button>
+        </div>
       </div>
 
       {/* Verification Guard Notice when No Verified Demo/Live Broker Account is Connected */}
@@ -406,22 +436,36 @@ export const HomeDashboard: React.FC = () => {
           </div>
         </div>
 
-        <div className="space-y-1.5 font-mono text-xs text-slate-700 dark:text-zinc-300 max-h-32 overflow-y-auto pr-1">
+        <div className="space-y-2 font-mono text-xs text-slate-700 dark:text-zinc-300 max-h-48 overflow-y-auto pr-1">
           {logs.length === 0 ? (
             <div className="py-3 text-center text-slate-500 dark:text-zinc-500 text-[11px] flex items-center justify-center gap-2">
               <Radio className="w-3.5 h-3.5 opacity-60" />
               <span>Connect your MT5 broker account and start a robot to stream live execution logs.</span>
             </div>
           ) : (
-            logs.slice(0, 4).map(log => (
-              <div key={log.id} className="flex items-start gap-2 leading-relaxed">
-                <span className="text-[10px] text-slate-400 dark:text-zinc-500 whitespace-nowrap">{log.timestamp}</span>
-                <span className="text-slate-400 dark:text-zinc-400">›</span>
-                <span className="text-slate-700 dark:text-zinc-200">
-                  <strong className="text-[#0F172A] dark:text-white">{log.title}:</strong> {log.message}
-                </span>
-              </div>
-            ))
+            logs.slice(0, 8).map(log => {
+              const badgeClass =
+                log.level === 'execution'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                  : log.level === 'signal'
+                    ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border-cyan-500/30'
+                    : log.level === 'error'
+                      ? 'bg-red-500/15 text-red-700 dark:text-red-400 border-red-500/30'
+                      : log.level === 'alert'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30'
+                        : 'bg-slate-200 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 border-slate-300 dark:border-white/10';
+              return (
+                <div key={log.id} className="flex items-start gap-2 leading-relaxed">
+                  <span className="text-[10px] text-slate-400 dark:text-zinc-500 whitespace-nowrap mt-0.5">{log.timestamp}</span>
+                  <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border shrink-0 ${badgeClass}`}>
+                    {log.level === 'execution' ? 'EXEC' : log.level}
+                  </span>
+                  <span className="text-slate-700 dark:text-zinc-200 break-words">
+                    <strong className="text-[#0F172A] dark:text-white">{log.title}:</strong> {log.message}
+                  </span>
+                </div>
+              );
+            })
           )}
         </div>
 

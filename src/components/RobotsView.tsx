@@ -1,22 +1,34 @@
 import React from 'react';
 import { useTrading } from '../context/TradingContext.tsx';
-import { Play, Square, Sliders, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { LotSizeControl } from './LotSizeControl.tsx';
+import { Play, Square, Sliders, ShieldAlert, ShieldCheck, FlaskConical } from 'lucide-react';
 
 export const RobotsView: React.FC = () => {
-  const { 
-    robots, 
-    toggleRobotStatus, 
+  const {
+    robots,
+    symbols,
+    toggleRobotStatus,
     hasVerifiedAccount,
     startError,
-    openRobotSettings, 
-    selectedRobot, 
+    openRobotSettings,
+    openRobotBacktest,
+    updateRobotLotSize,
+    selectedRobot,
     setSelectedRobotId,
     setIsSymbolModalOpen,
     setIsAddAccountModalOpen,
   } = useTrading();
 
+  const getSymbolHealth = (symName: string) => {
+    const match = symbols.find(
+      s => s.symbol.toUpperCase() === symName.toUpperCase() || s.brokerSymbol?.toUpperCase() === symName.toUpperCase()
+    );
+    const isSynced = Boolean(match && match.syncStatus === 'synced' && match.bid !== null);
+    return { isSynced, match };
+  };
+
   return (
-    <div className="pb-28 pt-2 max-w-4xl mx-auto px-4">
+    <div className="pb-28 pt-2 max-w-5xl mx-auto px-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
         <div>
           <h1 className="text-2xl font-black uppercase tracking-tight text-[#0F172A] dark:text-white flex items-center gap-2">
@@ -24,7 +36,7 @@ export const RobotsView: React.FC = () => {
             AI Trading Fleet
           </h1>
           <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
-            Each robot executes trades on your verified Demo or Live MT5 account using your configured strategy settings.
+            Each robot executes trades on your verified Demo or Live MT5 account using your configured lot size & strategy rules.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -47,7 +59,7 @@ export const RobotsView: React.FC = () => {
           <div className="flex items-start gap-2.5 text-slate-700 dark:text-zinc-300">
             <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <span>
-              {startError || 'Robots cannot enter RUNNING state until a Demo or Live MT5 account is connected and verified with real broker telemetry.'}
+              {startError || 'Robots cannot enter RUNNING state until a Demo or Live MT5 account is connected and verified with real broker telemetry. You can adjust lot sizes and run Backtests anytime.'}
             </span>
           </div>
           <button
@@ -65,7 +77,7 @@ export const RobotsView: React.FC = () => {
           const isSelected = robot.id === selectedRobot.id;
 
           return (
-            <div 
+            <div
               key={robot.id}
               onClick={() => setSelectedRobotId(robot.id)}
               className={`cyber-panel rounded-3xl p-5 flex flex-col justify-between transition-all relative overflow-hidden cursor-pointer ${
@@ -74,14 +86,14 @@ export const RobotsView: React.FC = () => {
                   : 'hover:border-slate-300 dark:hover:border-white/20'
               }`}
             >
-              <div 
+              <div
                 className="absolute top-0 left-0 right-0 h-1"
                 style={{ backgroundColor: isRunning ? '#10B981' : '#94a3b8' }}
               />
 
               <div>
                 {/* Robot Header with RUNNING/STOPPED badge */}
-                <div className="flex items-start justify-between gap-3 mb-4">
+                <div className="flex items-start justify-between gap-3 mb-3.5">
                   <div className="flex items-center gap-3">
                     <div
                       className={`w-14 h-14 rounded-full bg-slate-50 dark:bg-black border-2 shrink-0 flex items-center justify-center font-mono text-[10px] font-black tracking-wider ${
@@ -105,44 +117,50 @@ export const RobotsView: React.FC = () => {
                 </div>
 
                 {/* Strategy Tagline */}
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-black/40 border border-[#E2E8F0] dark:border-white/5 mb-4">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-black/40 border border-[#E2E8F0] dark:border-white/5 mb-3.5">
                   <p className="text-xs text-slate-700 dark:text-zinc-300 leading-snug">{robot.tagline}</p>
                 </div>
 
-                {/* Configured Strategy Parameters */}
-                <div className="grid grid-cols-2 gap-2 mb-4 text-xs font-mono">
-                  <div className="bg-slate-50 dark:bg-zinc-900/60 p-2 rounded-xl border border-[#E2E8F0] dark:border-white/5">
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-500 uppercase block font-sans">Sizing</span>
-                    <span className="text-sm font-bold text-[#0F172A] dark:text-white">
-                      {robot.settings.lotType === 'fixed' ? `${robot.settings.fixedLot} Lot` : `${robot.settings.riskPercent}% Risk`}
-                    </span>
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-400 block mt-0.5 font-sans">Max {robot.settings.maxOpenTrades} trades</span>
-                  </div>
+                {/* Interactive Adjustable Lot Size Control directly on Robot Card */}
+                <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-zinc-900/70 border border-[#E2E8F0] dark:border-white/10 mb-3.5">
+                  <LotSizeControl
+                    compact
+                    value={robot.settings.fixedLot}
+                    lotType={robot.settings.lotType}
+                    riskPercent={robot.settings.riskPercent}
+                    label="Trade Lot Size"
+                    onChange={(nextLot) => {
+                      void updateRobotLotSize(robot.id, nextLot, true);
+                    }}
+                  />
+                </div>
+
+                {/* Configured Strategy Parameters & Performance */}
+                <div className="grid grid-cols-2 gap-2 mb-3.5 text-xs font-mono">
                   <div className="bg-slate-50 dark:bg-zinc-900/60 p-2 rounded-xl border border-[#E2E8F0] dark:border-white/5">
                     <span className="text-[10px] text-slate-500 dark:text-zinc-500 uppercase block font-sans">SL / TP1</span>
                     <span className="text-sm font-bold text-[#0F172A] dark:text-white">
                       {robot.settings.stopLossPoints} / {robot.settings.takeProfit1Points}
                     </span>
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-400 block mt-0.5 font-sans">Points</span>
+                    <span className="text-[10px] text-slate-500 dark:text-zinc-400 block mt-0.5 font-sans">
+                      Max {robot.settings.maxOpenTrades} open
+                    </span>
                   </div>
                   <div className="bg-slate-50 dark:bg-zinc-900/60 p-2 rounded-xl border border-[#E2E8F0] dark:border-white/5">
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-500 uppercase block font-sans">Win Rate</span>
+                    <span className="text-[10px] text-slate-500 dark:text-zinc-500 uppercase block font-sans">Win Rate / Net</span>
                     <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">{robot.performance.winRate}%</span>
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-400 block mt-0.5 font-sans">{robot.performance.totalTrades} Trades</span>
-                  </div>
-                  <div className="bg-slate-50 dark:bg-zinc-900/60 p-2 rounded-xl border border-[#E2E8F0] dark:border-white/5">
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-500 uppercase block font-sans">Net Profit</span>
-                    <span className={`text-sm font-bold ${robot.performance.netProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                      {robot.performance.netProfit >= 0 ? '+' : ''}${robot.performance.netProfit.toFixed(2)}
+                    <span className={`text-[10px] block mt-0.5 font-mono ${robot.performance.netProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                      {robot.performance.netProfit >= 0 ? '+' : ''}${robot.performance.netProfit.toFixed(2)} ({robot.performance.totalTrades})
                     </span>
                   </div>
                 </div>
 
-                {/* Assigned Symbols */}
+                {/* Assigned Symbols with Sync Health Indicators */}
                 <div className="mb-4">
                   <div className="flex items-center justify-between text-[11px] mb-1.5">
                     <span className="text-slate-500 dark:text-zinc-400 uppercase font-semibold">Active Symbols</span>
-                    <button 
+                    <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedRobotId(robot.id);
@@ -150,58 +168,94 @@ export const RobotsView: React.FC = () => {
                       }}
                       className="text-[var(--accent-color)] hover:underline font-medium"
                     >
-                      Edit
+                      Manage & Sync
                     </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {robot.assignedSymbols.length === 0 ? (
                       <span className="text-[11px] text-slate-500 dark:text-zinc-500">No symbols assigned</span>
                     ) : (
-                      robot.assignedSymbols.map(sym => (
-                        <span key={sym} className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-800 dark:text-zinc-200 border border-[#E2E8F0] dark:border-white/5">
-                          {sym}
-                        </span>
-                      ))
+                      robot.assignedSymbols.map(sym => {
+                        const { isSynced, match } = getSymbolHealth(sym);
+                        return (
+                          <span
+                            key={sym}
+                            title={
+                              isSynced
+                                ? `${sym}: Synced / Good · Bid ${match?.bid} · Spread ${match?.spread ?? 0} pts`
+                                : `${sym}: ${match?.syncReason || 'Not synced — click Manage & Sync'}`
+                            }
+                            className={`text-[10px] font-mono px-2 py-0.5 rounded-md border flex items-center gap-1.5 ${
+                              isSynced
+                                ? 'bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+                                : 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-[#E2E8F0] dark:border-white/10'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                isSynced ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                            />
+                            {sym}
+                          </span>
+                        );
+                      })
                     )}
                   </div>
                 </div>
               </div>
 
-              {/* Action Buttons */}
-              <div className="pt-3 border-t border-[#E2E8F0] dark:border-white/10 flex items-center gap-2">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleRobotStatus(robot.id, isRunning ? 'stopped' : 'running');
-                  }}
-                  className={`flex-1 py-2.5 px-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
-                    isRunning 
-                      ? 'bg-emerald-500 text-black hover:bg-emerald-400' 
-                      : 'bg-[var(--accent-color)] text-white glow-accent hover:brightness-110'
-                  }`}
-                >
-                  {isRunning ? (
-                    <>
-                      <Square className="w-4 h-4 fill-black" />
-                      Stop
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-4 h-4 fill-white" />
-                      Start
-                    </>
-                  )}
-                </button>
+              {/* Action Buttons: Start/Stop + Backtest + Settings */}
+              <div className="pt-3 border-t border-[#E2E8F0] dark:border-white/10 space-y-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleRobotStatus(robot.id, isRunning ? 'stopped' : 'running');
+                    }}
+                    className={`flex-1 py-2.5 px-3 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
+                      isRunning
+                        ? 'bg-emerald-500 text-black hover:bg-emerald-400'
+                        : 'bg-[var(--accent-color)] text-white glow-accent hover:brightness-110'
+                    }`}
+                  >
+                    {isRunning ? (
+                      <>
+                        <Square className="w-4 h-4 fill-black" />
+                        Stop
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-4 h-4 fill-white" />
+                        Start
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openRobotSettings(robot.id);
+                    }}
+                    className="p-2.5 rounded-xl bg-slate-100 dark:bg-zinc-900 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-slate-700 dark:text-zinc-200 transition-colors"
+                    title="Configure Strategy Parameters"
+                  >
+                    <Sliders className="w-4 h-4" />
+                  </button>
+                </div>
 
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    openRobotSettings(robot.id);
+                    openRobotBacktest(robot.id);
                   }}
-                  className="p-2.5 rounded-xl bg-slate-100 dark:bg-zinc-900 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-slate-700 dark:text-zinc-200 transition-colors"
-                  title="Configure Strategy Parameters"
+                  className="w-full py-2 px-3 rounded-xl bg-slate-100 dark:bg-zinc-900 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-[#0F172A] dark:text-zinc-100 font-bold text-[11px] uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
                 >
-                  <Sliders className="w-4 h-4" />
+                  <FlaskConical className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+                  Backtest {robot.id === 'crt_ai' ? 'CRT' : robot.id === 'straddle_ai' ? 'Straddle' : 'EMA'}
                 </button>
               </div>
             </div>

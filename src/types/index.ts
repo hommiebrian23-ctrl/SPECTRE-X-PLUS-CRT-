@@ -267,6 +267,8 @@ export interface RobotLogEntry {
 
 export interface MarketSymbol {
   symbol: string;
+  normalizedSymbol?: string;
+  brokerSymbol?: string;
   displayName: string;
   category: 'Forex' | 'Crypto' | 'Indices' | 'Metals' | 'Synthetics';
   digits: number;
@@ -279,4 +281,113 @@ export interface MarketSymbol {
   spread: number | null;
   enabled: boolean;
   fromBroker?: boolean;
+  syncStatus?: 'synced' | 'not_synced' | 'syncing';
+  syncSource?: 'tickerall' | 'market_feed' | 'none';
+  syncReason?: string;
+  lastTickAt?: string;
 }
+
+export interface OHLCCandle {
+  time: number; // unix epoch ms
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+}
+
+export interface StrategyEvaluation {
+  robotId: RobotId;
+  symbol: string;
+  action: 'BUY' | 'SELL' | 'HOLD';
+  confidence: number;
+  reason: string;
+  metrics: Record<string, number | string>;
+  entryPrice?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  evaluatedAt: string;
+}
+
+export type BacktestTimeRange = 'daily' | 'weekly' | 'monthly' | 'multi_month' | 'yearly' | 'custom';
+export type BacktestTimeframe = 'M1' | 'M5' | 'M15' | 'H1';
+
+export interface BacktestRequest {
+  robotId: RobotId;
+  symbol: string;
+  timeframe: BacktestTimeframe;
+  rangePreset: BacktestTimeRange;
+  months?: number; // 2, 3, 6, 9 when rangePreset === 'multi_month'
+  startDate?: string; // YYYY-MM-DD when rangePreset === 'custom'
+  endDate?: string; // YYYY-MM-DD when rangePreset === 'custom'
+  startingBalance: number;
+  lotType: 'fixed' | 'risk_percent';
+  fixedLot: number;
+  riskPercent: number;
+  settings?: Partial<RobotSettings>;
+}
+
+export interface BacktestTrade {
+  id: number;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  lots: number;
+  entryTime: string;
+  exitTime: string;
+  entryPrice: number;
+  exitPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  exitReason: 'TP' | 'SL' | 'TRAILING_STOP' | 'BREAK_EVEN' | 'END_OF_TEST';
+  pips: number;
+  pnl: number;
+  pnlPercent: number;
+  balanceAfter: number;
+  signalReason: string;
+}
+
+export interface BacktestEquityPoint {
+  index: number;
+  time: string;
+  equity: number;
+  drawdownPercent: number;
+  tradeId?: number;
+  pnl?: number;
+}
+
+export interface BacktestResult {
+  robotId: RobotId;
+  robotName: string;
+  strategyName: string;
+  symbol: string;
+  timeframe: BacktestTimeframe;
+  rangePreset: BacktestTimeRange;
+  rangeLabel: string;
+  startDate: string;
+  endDate: string;
+  dataSource: 'broker_candles' | 'market_candles' | 'calibrated_simulation';
+  dataSourceLabel: string;
+  candleCount: number;
+  startingBalance: number;
+  endingBalance: number;
+  netProfit: number;
+  netProfitPercent: number;
+  grossProfit: number;
+  grossLoss: number;
+  winRate: number;
+  profitFactor: number;
+  totalTrades: number;
+  winningTrades: number;
+  losingTrades: number;
+  maxDrawdownAmount: number;
+  maxDrawdownPercent: number;
+  avgWin: number;
+  avgLoss: number;
+  lotType: 'fixed' | 'risk_percent';
+  fixedLot: number;
+  riskPercent: number;
+  equityCurve: BacktestEquityPoint[];
+  trades: BacktestTrade[];
+  generatedAt: string;
+}
+

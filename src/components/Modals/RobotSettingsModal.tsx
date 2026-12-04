@@ -1,31 +1,40 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTrading } from '../../context/TradingContext.tsx';
-import { X, Sliders, Shield, Zap, Target, Layers, Info } from 'lucide-react';
-import type { RobotSettings, RobotId } from '../../types/index.ts';
+import { LotSizeControl } from '../LotSizeControl.tsx';
+import { X, Shield, Zap, Target, FlaskConical } from 'lucide-react';
+import type { RobotSettings } from '../../types/index.ts';
 
 export const RobotSettingsModal: React.FC = () => {
-  const { 
-    isRobotSettingsModalOpen, 
-    setIsRobotSettingsModalOpen, 
-    editingRobotId, 
-    robots, 
-    updateRobotSettings, 
-    showToast 
+  const {
+    isRobotSettingsModalOpen,
+    setIsRobotSettingsModalOpen,
+    editingRobotId,
+    robots,
+    updateRobotSettings,
+    openRobotBacktest,
   } = useTrading();
 
   const targetRobot = robots.find(r => r.id === editingRobotId) || robots[0];
   const [form, setForm] = useState<RobotSettings>(targetRobot?.settings);
+  const lastLoadedKeyRef = useRef<string>('');
 
+  // Load robot settings when modal opens or editingRobotId switches (avoid resetting form on 4s background polls)
   useEffect(() => {
-    if (targetRobot) {
-      setForm(targetRobot.settings);
+    if (isRobotSettingsModalOpen && targetRobot) {
+      const key = `${targetRobot.id}_${isRobotSettingsModalOpen}`;
+      if (lastLoadedKeyRef.current !== key) {
+        setForm({ ...targetRobot.settings });
+        lastLoadedKeyRef.current = key;
+      }
+    } else if (!isRobotSettingsModalOpen) {
+      lastLoadedKeyRef.current = '';
     }
-  }, [targetRobot]);
+  }, [isRobotSettingsModalOpen, targetRobot]);
 
-  if (!isRobotSettingsModalOpen || !targetRobot) return null;
+  if (!isRobotSettingsModalOpen || !targetRobot || !form) return null;
 
-  const handleSave = () => {
-    updateRobotSettings(targetRobot.id, form);
+  const handleSave = async () => {
+    await updateRobotSettings(targetRobot.id, form);
     setIsRobotSettingsModalOpen(false);
   };
 
@@ -45,12 +54,13 @@ export const RobotSettingsModal: React.FC = () => {
             <div>
               <h2 className="text-base font-black uppercase tracking-tight text-[#0F172A] dark:text-white flex items-center gap-2">
                 {targetRobot.displayName}
-                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 font-normal">Settings</span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 font-normal">Settings</span>
               </h2>
               <p className="text-xs text-slate-600 dark:text-zinc-400">{targetRobot.strategy}</p>
             </div>
           </div>
-          <button 
+          <button
+            type="button"
             onClick={() => setIsRobotSettingsModalOpen(false)}
             className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 dark:text-zinc-400 hover:text-[#0F172A] dark:hover:text-white transition-colors"
           >
@@ -65,70 +75,86 @@ export const RobotSettingsModal: React.FC = () => {
             <h3 className="text-xs uppercase font-extrabold tracking-wider text-[var(--accent-color)] mb-2 flex items-center gap-1.5">
               <Shield className="w-3.5 h-3.5" /> Lot Size & Position Sizing
             </h3>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="text-slate-600 dark:text-zinc-400 block mb-1">Lot Sizing Model</label>
-                <select
-                  value={form.lotType}
-                  onChange={(e) => updateField('lotType', e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white outline-none"
-                >
-                  <option value="fixed">Fixed Lot Size</option>
-                  <option value="risk_percent">Auto Lot (% of Equity)</option>
-                </select>
+
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-slate-600 dark:text-zinc-400 block mb-1">Lot Sizing Model</label>
+                  <select
+                    value={form.lotType}
+                    onChange={(e) => updateField('lotType', e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white outline-none"
+                  >
+                    <option value="fixed">Fixed Lot Size</option>
+                    <option value="risk_percent">Auto Lot (% of Equity)</option>
+                  </select>
+                </div>
+
+                {form.lotType === 'risk_percent' ? (
+                  <div>
+                    <label className="text-slate-600 dark:text-zinc-400 block mb-1">Risk Percentage (%)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      max="10"
+                      value={form.riskPercent}
+                      onChange={(e) => updateField('riskPercent', parseFloat(e.target.value) || 1.0)}
+                      className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="text-slate-600 dark:text-zinc-400 block mb-1">Active Order Volume</label>
+                    <div className="w-full bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/30 rounded-xl px-3 py-2 text-emerald-700 dark:text-emerald-300 font-mono font-bold">
+                      {Number(form.fixedLot || 0.01).toFixed(2)} Lots
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {form.lotType === 'fixed' ? (
-                <div>
-                  <label className="text-slate-600 dark:text-zinc-400 block mb-1">Fixed Lot (Min 0.01)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max="50"
-                    value={form.fixedLot}
-                    onChange={(e) => updateField('fixedLot', parseFloat(e.target.value) || 0.01)}
-                    className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label className="text-slate-600 dark:text-zinc-400 block mb-1">Risk Percentage (%)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0.2"
-                    max="10"
-                    value={form.riskPercent}
-                    onChange={(e) => updateField('riskPercent', parseFloat(e.target.value) || 1.0)}
-                    className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="text-slate-600 dark:text-zinc-400 block mb-1">Max Open Trades</label>
-                <input
-                  type="number"
-                  min="1"
-                  max="10"
-                  value={form.maxOpenTrades}
-                  onChange={(e) => updateField('maxOpenTrades', parseInt(e.target.value) || 1)}
-                  className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
+              {/* Interactive Lot Size Stepper & Presets */}
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-900/60 border border-[#E2E8F0] dark:border-white/10">
+                <LotSizeControl
+                  value={form.fixedLot}
+                  lotType={form.lotType}
+                  riskPercent={form.riskPercent}
+                  label="Fixed Lot Size (Min 0.01 — Max 100.00)"
+                  onChange={(nextLot) => {
+                    setForm(prev => ({
+                      ...prev,
+                      fixedLot: nextLot,
+                      lotType: 'fixed',
+                    }));
+                  }}
                 />
               </div>
 
-              <div>
-                <label className="text-slate-600 dark:text-zinc-400 block mb-1">Trade Direction</label>
-                <select
-                  value={form.tradeDirection}
-                  onChange={(e) => updateField('tradeDirection', e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white outline-none"
-                >
-                  <option value="both">Both (Long & Short)</option>
-                  <option value="buy_only">Buy Only</option>
-                  <option value="sell_only">Sell Only</option>
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-slate-600 dark:text-zinc-400 block mb-1">Max Open Trades</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="20"
+                    value={form.maxOpenTrades}
+                    onChange={(e) => updateField('maxOpenTrades', Math.max(1, parseInt(e.target.value, 10) || 1))}
+                    className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-slate-600 dark:text-zinc-400 block mb-1">Trade Direction</label>
+                  <select
+                    value={form.tradeDirection}
+                    onChange={(e) => updateField('tradeDirection', e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white outline-none"
+                  >
+                    <option value="both">Both (Long & Short)</option>
+                    <option value="buy_only">Buy Only</option>
+                    <option value="sell_only">Sell Only</option>
+                  </select>
+                </div>
               </div>
             </div>
           </div>
@@ -143,8 +169,9 @@ export const RobotSettingsModal: React.FC = () => {
                 <label className="text-slate-600 dark:text-zinc-400 block mb-1">Stop Loss (Points)</label>
                 <input
                   type="number"
+                  min="10"
                   value={form.stopLossPoints}
-                  onChange={(e) => updateField('stopLossPoints', parseInt(e.target.value) || 0)}
+                  onChange={(e) => updateField('stopLossPoints', parseInt(e.target.value, 10) || 10)}
                   className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                 />
               </div>
@@ -152,8 +179,9 @@ export const RobotSettingsModal: React.FC = () => {
                 <label className="text-slate-600 dark:text-zinc-400 block mb-1">Take Profit 1</label>
                 <input
                   type="number"
+                  min="15"
                   value={form.takeProfit1Points}
-                  onChange={(e) => updateField('takeProfit1Points', parseInt(e.target.value) || 0)}
+                  onChange={(e) => updateField('takeProfit1Points', parseInt(e.target.value, 10) || 15)}
                   className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-emerald-600 dark:text-emerald-400 font-mono font-bold outline-none focus:border-[var(--accent-color)]"
                 />
               </div>
@@ -163,7 +191,7 @@ export const RobotSettingsModal: React.FC = () => {
                   type="number"
                   value={form.takeProfit2Points || ''}
                   placeholder="e.g. 800"
-                  onChange={(e) => updateField('takeProfit2Points', parseInt(e.target.value) || undefined)}
+                  onChange={(e) => updateField('takeProfit2Points', parseInt(e.target.value, 10) || undefined)}
                   className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-emerald-600 dark:text-emerald-400 font-mono outline-none focus:border-[var(--accent-color)]"
                 />
               </div>
@@ -171,8 +199,9 @@ export const RobotSettingsModal: React.FC = () => {
                 <label className="text-slate-600 dark:text-zinc-400 block mb-1">Break-Even Trigger</label>
                 <input
                   type="number"
+                  min="0"
                   value={form.breakEvenTriggerPoints}
-                  onChange={(e) => updateField('breakEvenTriggerPoints', parseInt(e.target.value) || 0)}
+                  onChange={(e) => updateField('breakEvenTriggerPoints', parseInt(e.target.value, 10) || 0)}
                   className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                 />
               </div>
@@ -180,8 +209,9 @@ export const RobotSettingsModal: React.FC = () => {
                 <label className="text-slate-600 dark:text-zinc-400 block mb-1">Trailing Stop Distance</label>
                 <input
                   type="number"
+                  min="0"
                   value={form.trailingStopDistancePoints}
-                  onChange={(e) => updateField('trailingStopDistancePoints', parseInt(e.target.value) || 0)}
+                  onChange={(e) => updateField('trailingStopDistancePoints', parseInt(e.target.value, 10) || 0)}
                   className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                 />
               </div>
@@ -189,8 +219,10 @@ export const RobotSettingsModal: React.FC = () => {
                 <label className="text-slate-600 dark:text-zinc-400 block mb-1">Partial Profit (%)</label>
                 <input
                   type="number"
+                  min="0"
+                  max="100"
                   value={form.partialProfitPercent}
-                  onChange={(e) => updateField('partialProfitPercent', parseInt(e.target.value) || 50)}
+                  onChange={(e) => updateField('partialProfitPercent', parseInt(e.target.value, 10) || 50)}
                   className="w-full bg-slate-50 dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                 />
               </div>
@@ -263,7 +295,7 @@ export const RobotSettingsModal: React.FC = () => {
                   <input
                     type="number"
                     value={form.pendingOrderDistancePoints || 120}
-                    onChange={(e) => updateField('pendingOrderDistancePoints', parseInt(e.target.value) || 120)}
+                    onChange={(e) => updateField('pendingOrderDistancePoints', parseInt(e.target.value, 10) || 120)}
                     className="w-full bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                   />
                 </div>
@@ -272,7 +304,7 @@ export const RobotSettingsModal: React.FC = () => {
                   <input
                     type="number"
                     value={form.pendingOrderExpirationMinutes || 45}
-                    onChange={(e) => updateField('pendingOrderExpirationMinutes', parseInt(e.target.value) || 45)}
+                    onChange={(e) => updateField('pendingOrderExpirationMinutes', parseInt(e.target.value, 10) || 45)}
                     className="w-full bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                   />
                 </div>
@@ -291,7 +323,7 @@ export const RobotSettingsModal: React.FC = () => {
                   <input
                     type="number"
                     value={form.emaFast || 9}
-                    onChange={(e) => updateField('emaFast', parseInt(e.target.value) || 9)}
+                    onChange={(e) => updateField('emaFast', parseInt(e.target.value, 10) || 9)}
                     className="w-full bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                   />
                 </div>
@@ -300,7 +332,7 @@ export const RobotSettingsModal: React.FC = () => {
                   <input
                     type="number"
                     value={form.emaMedium || 21}
-                    onChange={(e) => updateField('emaMedium', parseInt(e.target.value) || 21)}
+                    onChange={(e) => updateField('emaMedium', parseInt(e.target.value, 10) || 21)}
                     className="w-full bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                   />
                 </div>
@@ -309,7 +341,7 @@ export const RobotSettingsModal: React.FC = () => {
                   <input
                     type="number"
                     value={form.emaSlow || 50}
-                    onChange={(e) => updateField('emaSlow', parseInt(e.target.value) || 50)}
+                    onChange={(e) => updateField('emaSlow', parseInt(e.target.value, 10) || 50)}
                     className="w-full bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                   />
                 </div>
@@ -321,7 +353,7 @@ export const RobotSettingsModal: React.FC = () => {
                   <input
                     type="number"
                     value={form.rsiPeriod || 14}
-                    onChange={(e) => updateField('rsiPeriod', parseInt(e.target.value) || 14)}
+                    onChange={(e) => updateField('rsiPeriod', parseInt(e.target.value, 10) || 14)}
                     className="w-full bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                   />
                 </div>
@@ -330,7 +362,7 @@ export const RobotSettingsModal: React.FC = () => {
                   <input
                     type="number"
                     value={form.rsiThreshold || 50}
-                    onChange={(e) => updateField('rsiThreshold', parseInt(e.target.value) || 50)}
+                    onChange={(e) => updateField('rsiThreshold', parseInt(e.target.value, 10) || 50)}
                     className="w-full bg-white dark:bg-zinc-900 border border-[#E2E8F0] dark:border-white/10 rounded-xl px-3 py-2 text-[#0F172A] dark:text-white font-mono outline-none focus:border-[var(--accent-color)]"
                   />
                 </div>
@@ -340,19 +372,35 @@ export const RobotSettingsModal: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="mt-4 pt-3 border-t border-[#E2E8F0] dark:border-white/10 flex items-center justify-end gap-2">
+        <div className="mt-4 pt-3 border-t border-[#E2E8F0] dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
           <button
-            onClick={() => setIsRobotSettingsModalOpen(false)}
-            className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 text-xs font-semibold text-slate-700 dark:text-zinc-300 transition-colors"
+            type="button"
+            onClick={() => {
+              setIsRobotSettingsModalOpen(false);
+              openRobotBacktest(targetRobot.id);
+            }}
+            className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-900 hover:bg-slate-200 dark:hover:bg-zinc-800 border border-[#E2E8F0] dark:border-white/10 text-xs font-bold text-[#0F172A] dark:text-white flex items-center gap-1.5 transition-colors"
           >
-            Cancel
+            <FlaskConical className="w-3.5 h-3.5 text-[var(--accent-color)]" />
+            Backtest Strategy
           </button>
-          <button
-            onClick={handleSave}
-            className="px-6 py-2 rounded-xl bg-[var(--accent-color)] text-white font-bold text-xs uppercase glow-accent hover:brightness-110"
-          >
-            Save & Sync to EA
-          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsRobotSettingsModalOpen(false)}
+              className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 dark:hover:bg-zinc-700 text-xs font-semibold text-slate-700 dark:text-zinc-300 transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              className="px-6 py-2 rounded-xl bg-[var(--accent-color)] text-white font-bold text-xs uppercase glow-accent hover:brightness-110"
+            >
+              Save & Sync to EA
+            </button>
+          </div>
         </div>
       </div>
     </div>

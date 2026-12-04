@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import dns from 'dns/promises';
 import net from 'net';
 import type {
@@ -5,6 +6,7 @@ import type {
   BrokerApiProvider,
   MT5Account,
   MTPlatform,
+  OHLCCandle,
   Position,
   RobotId,
   TerminalType,
@@ -251,13 +253,14 @@ export function parseTickerAllError(status: number, data: any, rawText: string):
 export async function tickerAllFetch(
   targetUrl: string,
   apiKey: string,
-  options: { method?: string; body?: unknown; timeoutMs?: number } = {}
+  options: { method?: string; body?: unknown; timeoutMs?: number; extraHeaders?: Record<string, string> } = {}
 ): Promise<{ ok: boolean; status: number; data: any; rawText: string; latencyMs: number }> {
   const parsedUrl = await assertSafeOutboundHttpsUrl(targetUrl);
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
+    ...(options.extraHeaders || {}),
   };
 
   if (apiKey) {
@@ -1098,7 +1101,11 @@ export async function closePositionViaProvider(
     accountId: account.externalAccountId,
   });
   const closeUrl = `${basePosUrl.replace(/\/+$/, '')}/${encodeURIComponent(posId)}`;
-  const res = await tickerAllFetch(closeUrl, apiKey, { method: 'DELETE', timeoutMs: 15000 });
+  const res = await tickerAllFetch(closeUrl, apiKey, {
+    method: 'DELETE',
+    timeoutMs: 15000,
+    extraHeaders: { 'Idempotency-Key': crypto.randomUUID() },
+  });
   if (res.ok) return { ok: true, status: res.status };
   const err = parseTickerAllError(res.status, res.data, res.rawText);
   return { ok: false, status: res.status, errorCode: err.code, error: err.formatted };
@@ -1124,8 +1131,327 @@ export async function modifyPositionViaProvider(
     method: 'PATCH',
     body: { stopLoss: sl, takeProfit: tp },
     timeoutMs: 15000,
+    extraHeaders: { 'Idempotency-Key': crypto.randomUUID() },
   });
   if (res.ok) return { ok: true, status: res.status };
   const err = parseTickerAllError(res.status, res.data, res.rawText);
   return { ok: false, status: res.status, errorCode: err.code, error: err.formatted };
 }
+
+export interface BrokerSymbolSpec {
+  symbol: string;
+  description?: string;
+  digits?: number;
+  pointSize?: number;
+  minLot?: number;
+  maxLot?: number;
+  lotStep?: number;
+}
+
+/**
+ * Fetches native symbol catalog from TickerAll GET /v1/accounts/{accountId}/symbols.
+ */
+export async function fetchSymbolsFromProvider(
+  config: BrokerApiConfig,
+  apiKey: string,
+  account: MT5Account
+): Promise<{ ok: boolean; status: number; symbols: BrokerSymbolSpec[]; error?: string }> {
+  if (!apiKey || !account.externalAccountId) {
+    return { ok: false, status: 400, symbols: [], error: 'Missing TICKERALL_API_KEY or TickerAll accountId.' };
+  }
+  const url = buildEndpointUrl(config.baseUrl, '/v1/accounts/{accountId}/symbols', {
+    accountId: account.externalAccountId,
+  });
+  try {
+    const res = await tickerAllFetch(url, apiKey, { method: 'GET', timeoutMs: 15000 });
+    if (!res.ok) {
+      const err = parseTickerAllError(res.status, res.data, res.rawText);
+      return { ok: false, status: res.status, symbols: [], error: err.formatted };
+    }
+    const rawList = extractArrayFromPayload(res.data, ['symbols', 'items', 'instruments']);
+    const symbols: BrokerSymbolSpec[] = rawList
+      .map((item): BrokerSymbolSpec | null => {
+        if (typeof item === 'string') return { symbol: item.trim() };
+        if (!item || typeof item !== 'object') return null;
+        const sym = String(item.symbol ?? item.name ?? item.code ?? '').trim();
+        if (!sym) return null;
+        const digits = toFiniteNumber(item.digits) ?? undefined;
+        const pointSize =
+          toFiniteNumber(item.point ?? item.pointSize ?? item.tickSize) ??
+          (digits !== undefined ? Number(Math.pow(10, -digits).toFixed(digits)) : undefined);
+        return {
+          symbol: sym,
+          description: String(item.description ?? item.displayName ?? '').trim() || undefined,
+          digits,
+          pointSize,
+          minLot: toFiniteNumber(item.minVolume ?? item.minLot ?? item.volumeMin) ?? undefined,
+          maxLot: toFiniteNumber(item.maxVolume ?? item.maxLot ?? item.volumeMax) ?? undefined,
+          lotStep: toFiniteNumber(item.volumeStep ?? item.lotStep) ?? undefined,
+        };
+      })
+      .filter((s): s is BrokerSymbolSpec => s !== null && s.symbol.length > 0);
+    return { ok: true, status: res.status, symbols };
+  } catch (err: any) {
+    return { ok: false, status: 502, symbols: [], error: err?.message || 'Failed to fetch broker symbols.' };
+  }
+}
+
+export interface BrokerQuoteTick {
+  symbol: string;
+  bid: number;
+  ask: number;
+  spreadPoints?: number;
+  time: string;
+}
+
+/**
+ * Fetches live bid/ask quotes from TickerAll GET /v1/accounts/{accountId}/quotes?symbols=...
+ * Falls back to individual GET /v1/accounts/{accountId}/symbols/{symbol}/quote if batch endpoint fails.
+ */
+export async function fetchQuotesFromProvider(
+  config: BrokerApiConfig,
+  apiKey: string,
+  account: MT5Account,
+  symbols: string[]
+): Promise<{ ok: boolean; quotes: Map<string, BrokerQuoteTick>; error?: string }> {
+  const quotes = new Map<string, BrokerQuoteTick>();
+  if (!apiKey || !account.externalAccountId || symbols.length === 0) {
+    return { ok: false, quotes, error: 'Missing API key, accountId, or symbols.' };
+  }
+
+  const parseQuoteObj = (item: any, fallbackSymbol?: string): BrokerQuoteTick | null => {
+    if (!item || typeof item !== 'object') return null;
+    const sym = String(item.symbol ?? fallbackSymbol ?? '').trim();
+    const bid = toFiniteNumber(item.bid ?? item.bidPrice);
+    const ask = toFiniteNumber(item.ask ?? item.askPrice);
+    if (!sym || bid === null || ask === null || bid <= 0 || ask <= 0) return null;
+    const tsRaw = item.time ?? item.timestamp ?? item.updatedAt;
+    let timeIso = new Date().toISOString();
+    if (typeof tsRaw === 'number') {
+      timeIso = new Date(tsRaw > 1e12 ? tsRaw : tsRaw * 1000).toISOString();
+    } else if (typeof tsRaw === 'string' && tsRaw.trim()) {
+      const parsed = Date.parse(tsRaw);
+      if (Number.isFinite(parsed)) timeIso = new Date(parsed).toISOString();
+    }
+    return {
+      symbol: sym,
+      bid,
+      ask,
+      spreadPoints: toFiniteNumber(item.spread) ?? undefined,
+      time: timeIso,
+    };
+  };
+
+  try {
+    const batchBase = buildEndpointUrl(config.baseUrl, '/v1/accounts/{accountId}/quotes', {
+      accountId: account.externalAccountId,
+    });
+    const batchUrl = `${batchBase}?symbols=${encodeURIComponent(symbols.join(','))}`;
+    const res = await tickerAllFetch(batchUrl, apiKey, { method: 'GET', timeoutMs: 12000 });
+    if (res.ok && res.data) {
+      const list = extractArrayFromPayload(res.data, ['quotes', 'ticks', 'items']);
+      if (list.length > 0) {
+        for (const item of list) {
+          const parsed = parseQuoteObj(item);
+          if (parsed) quotes.set(parsed.symbol, parsed);
+        }
+      } else if (res.data && typeof res.data === 'object') {
+        const mapObj = res.data.quotes && typeof res.data.quotes === 'object' ? res.data.quotes : res.data;
+        for (const [k, v] of Object.entries(mapObj)) {
+          const parsed = parseQuoteObj(v, k);
+          if (parsed) quotes.set(parsed.symbol, parsed);
+        }
+      }
+      if (quotes.size > 0) {
+        return { ok: true, quotes };
+      }
+    }
+  } catch {
+    // Fall through to individual symbol quote endpoint
+  }
+
+  // Fallback: fetch per-symbol quotes in bounded parallel batch (max 8 at once)
+  const slice = symbols.slice(0, 12);
+  await Promise.all(
+    slice.map(async sym => {
+      try {
+        const singleUrl = buildEndpointUrl(config.baseUrl, '/v1/accounts/{accountId}/symbols/{symbol}/quote', {
+          accountId: account.externalAccountId!,
+          symbol: sym,
+        });
+        const res = await tickerAllFetch(singleUrl, apiKey, { method: 'GET', timeoutMs: 8000 });
+        if (res.ok && res.data) {
+          const payload = res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data;
+          const parsed = parseQuoteObj(payload, sym);
+          if (parsed) quotes.set(parsed.symbol, parsed);
+        }
+      } catch {
+        // Ignore individual symbol failure
+      }
+    })
+  );
+
+  return { ok: quotes.size > 0, quotes };
+}
+
+/**
+ * Fetches historical OHLC candles from TickerAll GET /v1/accounts/{accountId}/candles.
+ */
+export async function fetchCandlesFromProvider(
+  config: BrokerApiConfig,
+  apiKey: string,
+  account: MT5Account,
+  symbol: string,
+  timeframe: string,
+  fromIso?: string,
+  toIso?: string,
+  limit = 200
+): Promise<{ ok: boolean; candles: OHLCCandle[]; error?: string }> {
+  if (!apiKey || !account.externalAccountId) {
+    return { ok: false, candles: [], error: 'Missing API key or TickerAll accountId.' };
+  }
+  const baseUrl = buildEndpointUrl(config.baseUrl, '/v1/accounts/{accountId}/candles', {
+    accountId: account.externalAccountId,
+  });
+  const params = new URLSearchParams({
+    symbol,
+    timeframe: timeframe.toUpperCase(),
+    limit: String(Math.min(Math.max(limit, 20), 2000)),
+  });
+  if (fromIso) params.set('from', fromIso);
+  if (toIso) params.set('to', toIso);
+
+  try {
+    const res = await tickerAllFetch(`${baseUrl}?${params.toString()}`, apiKey, {
+      method: 'GET',
+      timeoutMs: 15000,
+    });
+    if (!res.ok) {
+      const err = parseTickerAllError(res.status, res.data, res.rawText);
+      return { ok: false, candles: [], error: err.formatted };
+    }
+    const rawList = extractArrayFromPayload(res.data, ['candles', 'bars', 'ohlc', 'items']);
+    const candles: OHLCCandle[] = rawList
+      .map((item): OHLCCandle | null => {
+        if (!item || typeof item !== 'object') return null;
+        const open = toFiniteNumber(item.open ?? item.o);
+        const high = toFiniteNumber(item.high ?? item.h);
+        const low = toFiniteNumber(item.low ?? item.l);
+        const close = toFiniteNumber(item.close ?? item.c);
+        if (open === null || high === null || low === null || close === null) return null;
+        const rawTime = item.time ?? item.timestamp ?? item.t;
+        let ts = Date.now();
+        if (typeof rawTime === 'number') {
+          ts = rawTime > 1e12 ? rawTime : rawTime * 1000;
+        } else if (typeof rawTime === 'string') {
+          const parsed = Date.parse(rawTime);
+          if (Number.isFinite(parsed)) ts = parsed;
+        }
+        return {
+          time: ts,
+          open,
+          high,
+          low,
+          close,
+          volume: toFiniteNumber(item.volume ?? item.tickVolume ?? item.v) ?? 0,
+        };
+      })
+      .filter((c): c is OHLCCandle => c !== null)
+      .sort((a, b) => a.time - b.time);
+
+    return { ok: candles.length > 0, candles };
+  } catch (err: any) {
+    return { ok: false, candles: [], error: err?.message || 'Failed to fetch broker candles.' };
+  }
+}
+
+export interface PlaceOrderInput {
+  type: 'market' | 'limit' | 'stop';
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  volume: number;
+  price?: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  comment?: string;
+}
+
+/**
+ * Places a live market or pending order via official TickerAll POST /v1/accounts/{accountId}/orders
+ * with a mandatory Idempotency-Key header.
+ */
+export async function placeOrderViaProvider(
+  config: BrokerApiConfig,
+  apiKey: string,
+  account: MT5Account,
+  order: PlaceOrderInput
+): Promise<{
+  ok: boolean;
+  status?: number;
+  errorCode?: string;
+  orderId?: string;
+  ticket?: number;
+  raw?: any;
+  error?: string;
+}> {
+  if (!apiKey || !account.externalAccountId) {
+    return { ok: false, status: 400, errorCode: 'MISSING_API_KEY', error: 'Missing TICKERALL_API_KEY or TickerAll accountId.' };
+  }
+  if (!Number.isFinite(order.volume) || order.volume < 0.01) {
+    return { ok: false, status: 400, errorCode: 'INVALID_VOLUME', error: 'Order volume must be at least 0.01 lots.' };
+  }
+
+  const orderUrl = buildEndpointUrl(config.baseUrl, config.ordersEndpoint, {
+    accountId: account.externalAccountId,
+  });
+
+  const payload: Record<string, unknown> = {
+    type: order.type,
+    symbol: order.symbol,
+    side: order.side,
+    volume: Number(order.volume.toFixed(2)),
+  };
+  if (order.type !== 'market' && order.price !== undefined && Number.isFinite(order.price)) {
+    payload.price = order.price;
+  }
+  if (order.stopLoss !== undefined && Number.isFinite(order.stopLoss) && order.stopLoss > 0) {
+    payload.stopLoss = order.stopLoss;
+  }
+  if (order.takeProfit !== undefined && Number.isFinite(order.takeProfit) && order.takeProfit > 0) {
+    payload.takeProfit = order.takeProfit;
+  }
+
+  try {
+    const res = await tickerAllFetch(orderUrl, apiKey, {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 20000,
+      extraHeaders: { 'Idempotency-Key': crypto.randomUUID() },
+    });
+
+    if (!res.ok) {
+      const err = parseTickerAllError(res.status, res.data, res.rawText);
+      return { ok: false, status: res.status, errorCode: err.code, error: err.formatted };
+    }
+
+    const data = res.data?.data && typeof res.data.data === 'object' ? res.data.data : res.data;
+    const orderId = String(data?.orderId ?? data?.positionId ?? data?.ticket ?? data?.id ?? '').trim();
+    const numericTicket = Number(data?.ticket ?? data?.positionId ?? orderId.replace(/\D/g, ''));
+
+    return {
+      ok: true,
+      status: res.status,
+      orderId: orderId || undefined,
+      ticket: Number.isFinite(numericTicket) && numericTicket > 0 ? Math.trunc(numericTicket) : undefined,
+      raw: data,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 502,
+      errorCode: 'NETWORK_ERROR',
+      error: err?.message || 'Failed to submit order to TickerAll.',
+    };
+  }
+}
+
